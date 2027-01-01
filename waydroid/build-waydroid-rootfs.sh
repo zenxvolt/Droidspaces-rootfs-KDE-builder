@@ -301,13 +301,18 @@ if [[ "$(uname -m)" == aarch64 ]]; then
   log "Recompiling Android's system server"
   # dex2oat from the image itself, in a chroot. Private mounts: they vanish
   # with the shell, whatever happens.
-  unshare -m bash -euc '
+  unshare -m bash -euo pipefail -c '
     root="$1"; mount --make-rprivate /
     mount -t tmpfs tmpfs "$root/tmp"; mkdir -p "$root/apex"
     mount --bind "$root/system/apex" "$root/apex"
     mount -t proc proc "$root/proc"; mount --rbind /dev "$root/dev"
-    libs=/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64/bionic:/system/lib64
-    LD_LIBRARY_PATH="$libs" PATH=/system/bin chroot "$root" /system/bin/sh /system/etc/ds-recompile-services.sh /tmp
+    # There is no linker configuration before Android has booted, so name every
+    # library directory. The linker mentions the missing file for each process.
+    libs=/apex/com.android.art/lib64:/apex/com.android.runtime/lib64/bionic:/system/lib64
+    for dir in "$root"/apex/*/lib64; do libs="$libs:${dir#"$root"}"; done
+    chroot "$root" /system/bin/env -i PATH=/system/bin LD_LIBRARY_PATH="$libs" \
+      /system/bin/sh /system/etc/ds-recompile-services.sh /tmp 2>&1 |
+      { grep -v "generated linker configuration" || true; }
   ' _ "$ROOTFS" || die "cannot recompile services.jar"
 else
   echo "warning: not an ARM64 machine, so the system server stays uncompiled; Android will start slowly" >&2
