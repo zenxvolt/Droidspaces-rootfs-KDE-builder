@@ -11,7 +11,9 @@
 
 struct wl_event_loop;
 
-/* Does nothing when the FIFOs or the device are not there. */
-void vibrator_start(struct wl_event_loop *loop, const char *dir, const char *device);
+/* Does nothing when the FIFOs or the device are not there. percent: strength,
+ * 100 = as intended, 0 = off. */
+void vibrator_start(struct wl_event_loop *loop, const char *dir, const char *device,
+                    int percent);
 
 #endif

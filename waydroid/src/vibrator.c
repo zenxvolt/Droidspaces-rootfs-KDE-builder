@@ -20,12 +20,18 @@
 void logmsg(const char *level, const char *fmt, ...);
 extern int g_verbose;
 
-#define MAGNITUDE 0x5fff            /* of 0x7fff; what phones use for "medium" */
+/* Strength, of 0x7fff. Chosen by feel on a Poco F5: key presses (Android asks
+ * for 10 to 30 ms) are pleasant when weak; the usual "medium" of 0x5fff is
+ * harsh for both. */
+#define SHORT_MS  40
+#define SHORT_LEVEL 0x2800
+#define LONG_LEVEL  0x3800
 #define HAS(bits, n) ((bits)[(n) / (8 * sizeof(long))] >> ((n) % (8 * sizeof(long))) & 1)
 
 static int g_device = -1, g_duration = -1;
 static struct ff_effect g_effect = { .id = -1 };
 static long g_ms;
+static int g_percent = 100;
 static bool g_warned;
 
 /* The last number in a FIFO; false when nothing was written. */
@@ -68,12 +74,21 @@ static int on_activate(int fd, uint32_t mask, void *data)
     last_number(g_duration, &g_ms);     /* written just before */
     if (!last_number(fd, &on))
         return 0;
-    if (!on || g_ms <= 0) {
+    if (!on || g_ms <= 0 || g_percent == 0) {
         if (g_effect.id >= 0)
             play(0);
         return 0;
     }
     g_effect.replay.length = (uint16_t)(g_ms > 65535 ? 65535 : g_ms);
+    int level = (g_ms <= SHORT_MS ? SHORT_LEVEL : LONG_LEVEL) * g_percent / 100;
+    if (level > 0x7fff)
+        level = 0x7fff;
+    if (g_effect.type == FF_CONSTANT) {
+        g_effect.u.constant.level = (int16_t)level;
+    } else {
+        g_effect.u.rumble.strong_magnitude = (uint16_t)(2 * level);
+        g_effect.u.rumble.weak_magnitude = (uint16_t)(2 * level);
+    }
     if (ioctl(g_device, EVIOCSFF, &g_effect) < 0) {
         if (!g_warned)
             logmsg("W", "vibration: cannot prepare an effect: %s", strerror(errno));
@@ -101,12 +116,14 @@ static int open_fifo(const char *dir, const char *name)
     return fd;
 }
 
-void vibrator_start(struct wl_event_loop *loop, const char *dir, const char *device)
+void vibrator_start(struct wl_event_loop *loop, const char *dir, const char *device,
+                    int percent)
 {
     unsigned long bits[FF_MAX / (8 * sizeof(long)) + 1] = { 0 };
     char name[80] = "";
     if (access(device, F_OK) < 0)
         return;
+    g_percent = percent < 0 ? 0 : percent > 300 ? 300 : percent;
     int activate = open_fifo(dir, "activate");
     g_duration = open_fifo(dir, "duration");
     g_device = open(device, O_RDWR | O_CLOEXEC);
@@ -117,11 +134,8 @@ void vibrator_start(struct wl_event_loop *loop, const char *dir, const char *dev
     }
     if (HAS(bits, FF_CONSTANT)) {
         g_effect.type = FF_CONSTANT;
-        g_effect.u.constant.level = MAGNITUDE;
     } else if (HAS(bits, FF_RUMBLE)) {
         g_effect.type = FF_RUMBLE;
-        g_effect.u.rumble.strong_magnitude = 2 * MAGNITUDE;
-        g_effect.u.rumble.weak_magnitude = 2 * MAGNITUDE;
     } else {
         logmsg("W", "vibration: %s offers no effect that can be used", device);
         goto fail;
