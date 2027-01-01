@@ -36,7 +36,7 @@ cc -O1 -o "$T/display_daemon" "$ANLAND_SRC/daemon/daemon.c" \
   "$ANLAND_SRC/libdisplay_daemon/display_daemon.c" "$ANLAND_SRC/common/socket_utils.c" -lpthread
 cc -O1 -I"$ANLAND_SRC/libdisplay_consumer" -I"$ANLAND_SRC/common" -o "$T/fake-app" \
   "$SCRIPT_DIR/fake-anland-app.c" "$ANLAND_SRC/libdisplay_consumer/display_consumer.c" \
-  "$ANLAND_SRC/common/socket_utils.c" -lpthread
+  "$ANLAND_SRC/common/socket_utils.c" -lpthread -lm
 cc -O1 -I"$T" -o "$T/fake-hwc" "$SCRIPT_DIR/fake-waydroid-hwc.c" "$T/xdg-shell-protocol.c" \
   "$T/linux-dmabuf-unstable-v1-protocol.c" \
   $(pkg-config --cflags --libs wayland-client)
@@ -276,8 +276,38 @@ PY
     aplay -q -D pulse -t raw -f S16_LE -r 44100 -c 2 "$d/tone.raw" >"$d/aplay.log" 2>&1 || play_rc=$?
   took_ms=$(( ($(date +%s%N) - start) / 1000000 ))
   app_rc=0; wait "$apid" || app_rc=$?
+  # The microphone, in the format Waydroid's audio HAL records in.
+  "$T/fake-app" "$d/display.sock" 320 480 0 "$d/frame" "$d/unused.raw" 5 >"$d/mic-app.log" 2>&1 & apid=$!
+  PIDS+=("$apid")
+  sleep 1
+  start=$(date +%s%N)
+  rec_rc=0
+  PULSE_RUNTIME_PATH="$d/xdg/pulse" HOME="$d" timeout 20 \
+    arecord -q -D pulse -t raw -f S16_LE -r 16000 -c 1 -d 2 "$d/mic.raw" >"$d/arecord.log" 2>&1 || rec_rc=$?
+  rec_ms=$(( ($(date +%s%N) - start) / 1000000 ))
+  wait "$apid" || true
+  # Without the app there is nothing to hear, but recording must not hang.
+  quiet_rc=0
+  PULSE_RUNTIME_PATH="$d/xdg/pulse" HOME="$d" timeout 20 \
+    arecord -q -D pulse -t raw -f S16_LE -r 48000 -c 2 -d 1 "$d/quiet.raw" >>"$d/arecord.log" 2>&1 || quiet_rc=$?
   kill "$bpid" "$dpid" 2>/dev/null || true
   wait "$bpid" "$dpid" 2>/dev/null || true
+  check "the ALSA pulse plugin records through the bridge" test "$rec_rc" -eq 0
+  check "recording runs in real time (2 s took ${rec_ms} ms)" test "$rec_ms" -ge 1800 -a "$rec_ms" -le 3000
+  check "the microphone tone arrives without gaps, in pitch and at its volume" python3 - "$d/mic.raw" <<'PY'
+import struct, sys
+data = open(sys.argv[1], 'rb').read()
+s = struct.unpack('<%dh' % (len(data) // 2), data)
+assert len(s) >= 31000, f"only {len(s)} samples"
+seg = s[8000:24000]
+crossings = sum(1 for a, b in zip(seg, seg[1:]) if a < 0 <= b)
+assert 995 <= crossings <= 1005, f"tone is {crossings} Hz, expected 1000"
+assert 9000 <= max(seg) <= 10500, f"peak is {max(seg)}, expected about 10000"
+for i in range(0, len(seg) - 32, 32):
+    assert max(seg[i:i + 32]) > 5000, f"gap at sample {i}"
+PY
+  check "recording without the app gives silence" test "$quiet_rc" -eq 0 -a \
+    "$(tr -d '\0' <"$d/quiet.raw" | wc -c)" -eq 0 -a "$(stat -c %s "$d/quiet.raw")" -ge 180000
   check "the ALSA pulse plugin plays through the bridge" test "$play_rc" -eq 0
   check "playback runs in real time (2 s of sound took ${took_ms} ms)" test "$took_ms" -ge 1900 -a "$took_ms" -le 3500
   check "the stand-in app received sound" test "$app_rc" -eq 0

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
 #include <poll.h>
 #include <time.h>
 #include <sys/mman.h>
@@ -38,6 +39,20 @@ static void send_audio_format(int fd, uint32_t role, uint32_t channels)
     send(fd, &m, sizeof(m), MSG_NOSIGNAL);
 }
 
+/* A microphone that hears a 1000 Hz tone: sends what is due after t seconds. */
+static void send_microphone(int fd, double t)
+{
+    static long sent;
+    struct { struct audio_msg h; int16_t pcm[480]; } __attribute__((packed)) m;
+    while (sent + 480 <= (long)(t * 48000)) {
+        for (int i = 0; i < 480; i++)
+            m.pcm[i] = (int16_t)(10000 * sin(2 * M_PI * 1000 * (double)(sent + i) / 48000));
+        m.h = (struct audio_msg){ .type = AUDIO_MSG_PCM, .size = sizeof(m.pcm) };
+        send(fd, &m, sizeof(m), MSG_NOSIGNAL | MSG_DONTWAIT);
+        sent += 480;
+    }
+}
+
 /* Saves every PCM message for the given time; returns the number of bytes. */
 static long record_audio(display_ctx *ctx, const char *path, double seconds)
 {
@@ -58,8 +73,9 @@ static long record_audio(display_ctx *ctx, const char *path, double seconds)
             usleep(10000);
             continue;
         }
+        send_microphone(fd, t);
         struct pollfd p = { .fd = fd, .events = POLLIN };
-        if (poll(&p, 1, 20) <= 0)
+        if (poll(&p, 1, 5) <= 0)
             continue;
         ssize_t n = recv(fd, buf, sizeof(buf), 0);
         if (n < (ssize_t)sizeof(struct audio_msg))

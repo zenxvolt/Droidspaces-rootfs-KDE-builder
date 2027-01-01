@@ -248,6 +248,7 @@ struct bridge {
 
     /* Sound */
     struct pulse_server *pulse;
+    uint32_t mic_channels;   /* of the Anland app's microphone, 0 = none */
     struct wl_event_source *audio_source;
     int audio_fd;                  /* Anland audio channel, -1 without a session */
     uint64_t audio_sent, audio_dropped;
@@ -1099,6 +1100,7 @@ static void session_teardown(struct bridge *b)
     anland_clipboard_cancel_receive(b->clipboard);
     if (b->audio_source) { wl_event_source_remove(b->audio_source); b->audio_source = NULL; }
     b->audio_fd = -1;
+    b->mic_channels = 0;
     if (b->ready_source) { wl_event_source_remove(b->ready_source); b->ready_source = NULL; }
     if (b->data_source) { wl_event_source_remove(b->data_source); b->data_source = NULL; }
     for (int i = 0; i < b->target_count; i++) {
@@ -1281,13 +1283,12 @@ static bool target_layout_valid(const struct buf_info *info)
 /* Sound                                                                     */
 /* ------------------------------------------------------------------------- */
 
-/* The Anland app tells the producer which format its speaker runs at (one
- * AUDIO_MSG_FORMAT per direction) and sends microphone PCM, which is not used
- * yet. */
+/* The Anland app tells the producer which formats its speaker and microphone
+ * run at (one AUDIO_MSG_FORMAT per direction) and sends microphone PCM. */
 static int on_audio(int fd, uint32_t mask, void *data)
 {
     struct bridge *b = data;
-    uint8_t buf[64 * 1024];
+    _Alignas(8) uint8_t buf[64 * 1024];
     for (;;) {
         ssize_t n = recv(fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (n < 0 && errno == EINTR)
@@ -1298,11 +1299,26 @@ static int on_audio(int fd, uint32_t mask, void *data)
             continue;
         struct audio_msg h;
         memcpy(&h, buf, sizeof(h));
+        if (h.type == AUDIO_MSG_PCM) {
+            if (b->mic_channels && h.size <= (size_t)n - sizeof(h))
+                pulse_server_input(b->pulse, (const int16_t *)(buf + sizeof(h)),
+                                   h.size / sizeof(int16_t) / b->mic_channels, b->mic_channels);
+            continue;
+        }
         if (h.type != AUDIO_MSG_FORMAT || h.size != sizeof(struct audio_format) ||
             (size_t)n < sizeof(h) + sizeof(struct audio_format))
             continue;
         struct audio_format f;
         memcpy(&f, buf + sizeof(h), sizeof(f));
+        if (f.role == AUDIO_ROLE_CAPTURE) {
+            bool usable = f.format == AUDIO_FORMAT_S16LE && f.channels >= 1 && f.channels <= 8;
+            b->mic_channels = usable ? f.channels : 0;
+            if (usable)
+                pulse_server_set_input_format(b->pulse, f.rate);
+            INFO("Anland app offers its microphone at %u Hz, %u channel(s)%s", f.rate, f.channels,
+                 usable ? "" : ", in a format that is not supported");
+            continue;
+        }
         if (f.role != AUDIO_ROLE_PLAYBACK)
             continue;
         if (f.format != AUDIO_FORMAT_S16LE) {

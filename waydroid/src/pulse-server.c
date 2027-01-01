@@ -6,7 +6,8 @@
  * channel count), corking, flushing, triggering, prebuffering, draining,
  * latency queries, volume, and the few information queries clients make while
  * connecting. Data is always sent over the socket itself; shared memory is
- * never offered. Recording is refused (no microphone path yet).
+ * never offered. Recording streams get the microphone of the Anland app, or
+ * silence while the app sends none.
  *
  * The protocol details follow PulseAudio's src/pulsecore/protocol-native.c and
  * src/pulse/stream.c (LGPL-2.1); no code is taken from it.
@@ -64,11 +65,13 @@ enum {
     CMD_SET_SINK_MUTE = 39,
     CMD_CORK_PLAYBACK_STREAM = 41, CMD_FLUSH_PLAYBACK_STREAM = 42,
     CMD_TRIGGER_PLAYBACK_STREAM = 43,
-    CMD_SET_PLAYBACK_STREAM_NAME = 46,
+    CMD_SET_PLAYBACK_STREAM_NAME = 46, CMD_SET_RECORD_STREAM_NAME = 47,
+    CMD_GET_RECORD_STREAM_LATENCY = 57, CMD_CORK_RECORD_STREAM = 58,
+    CMD_FLUSH_RECORD_STREAM = 59,
     CMD_PREBUF_PLAYBACK_STREAM = 60,
     CMD_REQUEST = 61,
     CMD_SET_SINK_INPUT_MUTE = 69,
-    CMD_SET_PLAYBACK_STREAM_BUFFER_ATTR = 72,
+    CMD_SET_PLAYBACK_STREAM_BUFFER_ATTR = 72, CMD_SET_RECORD_STREAM_BUFFER_ATTR = 73,
     CMD_UPDATE_PLAYBACK_STREAM_SAMPLE_RATE = 74,
     CMD_UPDATE_RECORD_STREAM_PROPLIST = 80, CMD_UPDATE_PLAYBACK_STREAM_PROPLIST = 81,
     CMD_UPDATE_CLIENT_PROPLIST = 82, CMD_REMOVE_RECORD_STREAM_PROPLIST = 83,
@@ -99,6 +102,8 @@ enum {
 
 #define SINK_NAME "anland"
 #define SINK_INDEX 0
+#define SOURCE_NAME "anland.mic"
+#define SOURCE_INDEX 1
 
 /* ---- buffers ---- */
 
@@ -464,6 +469,24 @@ struct stream {
     bool logged_start;
 };
 
+/* A recording stream. */
+struct record {
+    struct wl_list link;            /* client.records */
+    struct client *client;
+    uint32_t channel, index;
+    uint8_t format, channels;
+    uint32_t rate;
+    size_t frame_size;
+    uint8_t map[CHANNELS_MAX];
+    uint32_t fragsize;
+    bool corked, muted;
+
+    uint64_t start_ns, frames_done; /* its clock: a microphone never pauses */
+    double pos;                     /* next microphone frame to use */
+    bool locked;                    /* pos is valid */
+    int64_t write_index;
+};
+
 struct client {
     struct wl_list link;            /* pulse_server.clients */
     struct pulse_server *srv;
@@ -474,7 +497,7 @@ struct client {
     bool authorized;
     bool closing;
     struct bytes in, out;
-    struct wl_list streams;
+    struct wl_list streams, records;
     char name[64];
 };
 
@@ -501,7 +524,18 @@ struct pulse_server {
     float *mix;
     int16_t *pcm;
     size_t mix_frames;
+
+    /* The last second of the microphone, as left/right pairs. */
+    struct wl_event_source *record_timer;
+    bool record_timer_armed;
+    float (*mic)[2];
+    uint32_t mic_rate;
+    uint64_t mic_frames;            /* received so far; frame n is at n % mic_rate */
+    uint64_t mic_last_ns;
 };
+
+#define MIC_DELAY_MS 40             /* kept in hand against uneven delivery */
+#define MIC_MAX_DELAY_MS 200
 
 #define TICK_MS 10
 #define MAX_TICK_FRAMES(rate) ((rate) / 10)  /* never catch up more than 100 ms */
@@ -945,6 +979,190 @@ static void stream_flush(struct stream *s)
     stream_request(s);
 }
 
+/* ---- recording ---- */
+
+static struct record *find_record(struct client *c, uint32_t index)
+{
+    struct record *rec;
+    wl_list_for_each(rec, &c->records, link)
+        if (rec->index == index)
+            return rec;
+    return NULL;
+}
+
+static void record_free(struct record *rec)
+{
+    wl_list_remove(&rec->link);
+    free(rec);
+}
+
+static void record_arm_timer(struct pulse_server *srv)
+{
+    if (srv->record_timer_armed)
+        return;
+    srv->record_timer_armed = true;
+    wl_event_source_timer_update(srv->record_timer, TICK_MS);
+}
+
+static void record_start(struct record *rec)
+{
+    rec->start_ns = mono_ns();
+    rec->frames_done = 0;
+    rec->locked = false;
+    record_arm_timer(rec->client->srv);
+}
+
+/* One output frame: the average of the microphone frames it covers, which
+ * also keeps high tones from folding back when the rate goes down. */
+static void mic_frame(const struct pulse_server *srv, double pos, double step, float out[2])
+{
+    uint64_t from = (uint64_t)pos, to = (uint64_t)(pos + step);
+    if (to <= from + 1) {
+        const float *a = srv->mic[from % srv->mic_rate], *b = srv->mic[(from + 1) % srv->mic_rate];
+        float t = (float)(pos - (double)from);
+        out[0] = a[0] + (b[0] - a[0]) * t;
+        out[1] = a[1] + (b[1] - a[1]) * t;
+        return;
+    }
+    float sum[2] = { 0, 0 };
+    for (uint64_t i = from; i < to; i++) {
+        sum[0] += srv->mic[i % srv->mic_rate][0];
+        sum[1] += srv->mic[i % srv->mic_rate][1];
+    }
+    out[0] = sum[0] / (float)(to - from);
+    out[1] = sum[1] / (float)(to - from);
+}
+
+static void put_sample(uint8_t *p, uint8_t format, float v)
+{
+    v = v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
+    if (format == SAMPLE_FLOAT32LE) {
+        memcpy(p, &v, 4);
+    } else if (format == SAMPLE_S32LE) {
+        int32_t x = (int32_t)((double)v * 2147483647.0);
+        memcpy(p, &x, 4);
+    } else {
+        int16_t x = (int16_t)lrintf(v * 32767.0f);
+        memcpy(p, &x, 2);
+    }
+}
+
+/* Sends what was recorded since the last time. */
+static void record_tick(struct record *rec, uint64_t now)
+{
+    struct pulse_server *srv = rec->client->srv;
+    uint64_t due = (now - rec->start_ns) * rec->rate / 1000000000ull;
+    if (due <= rec->frames_done)
+        return;
+    uint64_t n = due - rec->frames_done;
+    rec->frames_done = due;
+    if (n > rec->rate / 2)
+        n = rec->rate / 2;              /* after a stall */
+    size_t len = (size_t)n * rec->frame_size;
+    if (rec->client->out.len > 1024 * 1024)
+        return;                         /* it does not read; do not pile up */
+    uint8_t *data = calloc(1, len);     /* silence */
+    if (!data)
+        return;
+
+    bool fresh = srv->mic && now - srv->mic_last_ns < 100000000ull;
+    if (fresh) {
+        double step = (double)srv->mic_rate / rec->rate;
+        double newest = (double)srv->mic_frames;
+        double delay = (double)srv->mic_rate * MIC_DELAY_MS / 1000;
+        if (rec->locked && newest - rec->pos > (double)srv->mic_rate * MIC_MAX_DELAY_MS / 1000)
+            rec->locked = false;
+        if (!rec->locked && newest >= delay + n * step) {
+            rec->pos = newest - delay - n * step;
+            rec->locked = true;
+        }
+        size_t ss = sample_size(rec->format);
+        for (uint64_t i = 0; i < n && rec->locked; i++) {
+            if (rec->pos + step + 1 >= newest) {
+                rec->locked = false;
+                break;
+            }
+            float v[2];
+            mic_frame(srv, rec->pos, step, v);
+            rec->pos += step;
+            if (rec->muted)
+                continue;
+            for (unsigned ch = 0; ch < rec->channels; ch++)
+                put_sample(data + i * rec->frame_size + ch * ss, rec->format,
+                           rec->channels == 2 ? v[ch] : (v[0] + v[1]) * 0.5f);
+        }
+    } else {
+        rec->locked = false;
+    }
+
+    struct client *c = rec->client;
+    uint8_t d[DESCRIPTOR_SIZE] = { 0 };  /* offset 0, relative: simply append */
+    d[0] = (uint8_t)(len >> 24); d[1] = (uint8_t)(len >> 16);
+    d[2] = (uint8_t)(len >> 8);  d[3] = (uint8_t)len;
+    d[4] = (uint8_t)(rec->channel >> 24); d[5] = (uint8_t)(rec->channel >> 16);
+    d[6] = (uint8_t)(rec->channel >> 8);  d[7] = (uint8_t)rec->channel;
+    bytes_put(&c->out, d, sizeof(d));
+    bytes_put(&c->out, data, len);
+    free(data);
+    rec->write_index += (int64_t)len;
+    client_flush(c);
+}
+
+static int on_record_timer(void *data)
+{
+    struct pulse_server *srv = data;
+    srv->record_timer_armed = false;
+    uint64_t now = mono_ns();
+    bool active = false;
+    struct client *c, *tmp;
+    wl_list_for_each_safe(c, tmp, &srv->clients, link) {
+        struct record *rec;
+        wl_list_for_each(rec, &c->records, link)
+            if (!rec->corked && !c->closing) {
+                record_tick(rec, now);
+                active = true;
+            }
+        if (c->closing)
+            client_close(c);
+    }
+    if (active)
+        record_arm_timer(srv);
+    return 0;
+}
+
+void pulse_server_set_input_format(struct pulse_server *srv, uint32_t rate)
+{
+    if (!srv || rate < 8000 || rate > 192000 || (srv->mic && rate == srv->mic_rate))
+        return;
+    void *mic = calloc(rate, sizeof(*srv->mic));
+    if (!mic)
+        return;
+    free(srv->mic);
+    srv->mic = mic;
+    srv->mic_rate = rate;
+    srv->mic_frames = 0;
+    srv->mic_last_ns = 0;
+    struct client *c;
+    wl_list_for_each(c, &srv->clients, link) {
+        struct record *rec;
+        wl_list_for_each(rec, &c->records, link)
+            rec->locked = false;
+    }
+}
+
+void pulse_server_input(struct pulse_server *srv, const int16_t *pcm, size_t frames,
+                        uint32_t channels)
+{
+    if (!srv || !srv->mic || channels < 1)
+        return;
+    for (size_t i = 0; i < frames; i++) {
+        float *f = srv->mic[srv->mic_frames++ % srv->mic_rate];
+        f[0] = pcm[i * channels] / 32768.0f;
+        f[1] = channels > 1 ? pcm[i * channels + 1] / 32768.0f : f[0];
+    }
+    srv->mic_last_ns = mono_ns();
+}
+
 /* ---- commands ---- */
 
 static void cmd_auth(struct client *c, uint32_t tag, struct reader *r)
@@ -1102,6 +1320,162 @@ static void cmd_create_playback_stream(struct client *c, uint32_t tag, struct re
     PDBG("pulse: stream %u created: %s %u Hz x%u, tlength %u prebuf %u minreq %u%s",
          s->index, sample_format_name(s->format), s->rate, s->channels, s->tlength,
          s->prebuf, s->minreq, s->corked ? " (corked)" : "");
+}
+
+static void cmd_create_record_stream(struct client *c, uint32_t tag, struct reader *r)
+{
+    struct record *rec = calloc(1, sizeof(*rec));
+    if (!rec) {
+        send_error(c, tag, ERR_NOTSUPPORTED);
+        return;
+    }
+    rec->client = c;
+    char name[64] = "";
+    uint8_t vol_channels;
+    rd_sample_spec(r, &rec->format, &rec->channels, &rec->rate);
+    uint8_t map_channels = rd_channel_map(r, rec->map);
+    rd_u32(r);                   /* source index */
+    rd_string(r);                /* source name */
+    uint32_t maxlength = rd_u32(r);
+    rec->corked = rd_bool(r);
+    rec->fragsize = rd_u32(r);
+    for (int i = 0; i < 9; i++)  /* no_remap ... variable_rate, peak_detect, adjust_latency */
+        rd_bool(r);
+    rd_proplist(r, "media.name", name, sizeof(name));
+    rd_u32(r);                   /* direct on input */
+    if (c->version >= 14)
+        rd_bool(r);              /* early_requests */
+    if (c->version >= 15) {
+        rd_bool(r);              /* dont_inhibit_auto_suspend */
+        rd_bool(r);              /* fail_on_suspend */
+    }
+    uint8_t n_formats = 0;
+    bool format_ok = false;
+    if (c->version >= 22) {
+        n_formats = rd_u8(r);
+        for (unsigned i = 0; i < n_formats && !r->bad; i++) {
+            uint8_t f = rec->format, ch = rec->channels;
+            uint32_t rate = rec->rate;
+            if (rd_format_info(r, &f, &ch, &rate) && !format_ok) {
+                rec->format = f;
+                rec->channels = ch;
+                rec->rate = rate;
+                format_ok = true;
+            }
+        }
+        rd_cvolume(r, &vol_channels);
+        rec->muted = rd_bool(r);
+        for (int i = 0; i < 4; i++) /* volume_set, muted_set, relative_volume, passthrough */
+            rd_bool(r);
+    }
+    if (r->bad || r->pos != r->len) {
+        PWARN("pulse: malformed recording request from \"%s\"", c->name);
+        free(rec);
+        c->closing = true;
+        return;
+    }
+    bool known = rec->format == SAMPLE_S16LE || rec->format == SAMPLE_FLOAT32LE ||
+                 rec->format == SAMPLE_S32LE;
+    if ((n_formats && !format_ok) || !known || rec->channels == 0 ||
+        rec->channels > CHANNELS_MAX || rec->rate < 1000 || rec->rate > 384000) {
+        PWARN("pulse: refusing to record in format %u, %u channels, %u Hz", rec->format,
+              rec->channels, rec->rate);
+        free(rec);
+        send_error(c, tag, ERR_NOTSUPPORTED);
+        return;
+    }
+    if (map_channels != rec->channels)
+        for (unsigned i = 0; i < rec->channels; i++)
+            rec->map[i] = rec->channels == 1 ? 0 : (uint8_t)(i + 1);
+    rec->frame_size = sample_size(rec->format) * rec->channels;
+    if (maxlength > 4u * 1024 * 1024)
+        maxlength = 4u * 1024 * 1024;
+    /* Data goes out every tick, whatever larger pieces were asked for. */
+    rec->fragsize = (uint32_t)(rec->rate * TICK_MS / 1000 * rec->frame_size);
+    rec->index = c->srv->next_index++;
+    rec->channel = rec->index;
+    wl_list_insert(c->records.prev, &rec->link);
+
+    struct bytes b = { 0 };
+    reply_start(&b, tag);
+    put_u32(&b, rec->channel);
+    put_u32(&b, rec->index);
+    put_u32(&b, maxlength);
+    put_u32(&b, rec->fragsize);
+    put_sample_spec(&b, rec->format, rec->channels, rec->rate);
+    put_channel_map(&b, rec->channels, rec->map);
+    put_u32(&b, SOURCE_INDEX);
+    put_string(&b, SOURCE_NAME);
+    put_bool(&b, false);                  /* source suspended */
+    put_usec(&b, MIC_DELAY_MS * 1000);
+    if (c->version >= 22)
+        put_pcm_format_info(&b, rec->format, rec->channels, rec->rate);
+    send_packet(c, &b);
+    free(b.data);
+    PINFO("pulse: \"%s\" records %s %u Hz x%u%s", name[0] ? name : c->name,
+          sample_format_name(rec->format), rec->rate, rec->channels,
+          c->srv->mic ? "" : " (the Anland app sends no microphone: silence)");
+    if (!rec->corked)
+        record_start(rec);
+}
+
+static void cmd_record_simple(struct client *c, uint32_t cmd, uint32_t tag, struct reader *r)
+{
+    uint32_t index = rd_u32(r), maxlength = 0;
+    bool flag = false;
+    struct timeval tv = { 0 }, now;
+    if (cmd == CMD_CORK_RECORD_STREAM)
+        flag = rd_bool(r);
+    else if (cmd == CMD_GET_RECORD_STREAM_LATENCY)
+        rd_timeval(r, &tv);
+    else if (cmd == CMD_SET_RECORD_STREAM_BUFFER_ATTR)
+        maxlength = rd_u32(r);
+    if (r->bad) {
+        c->closing = true;
+        return;
+    }
+    struct record *rec = find_record(c, index);
+    if (!rec) {
+        send_error(c, tag, ERR_NOENTITY);
+        return;
+    }
+    struct bytes b = { 0 };
+    switch (cmd) {
+    case CMD_CORK_RECORD_STREAM:
+        if (rec->corked && !flag)
+            record_start(rec);
+        rec->corked = flag;
+        break;
+    case CMD_FLUSH_RECORD_STREAM:
+        rec->locked = false;
+        break;
+    case CMD_DELETE_RECORD_STREAM:
+        PINFO("pulse: recording ended");
+        record_free(rec);
+        break;
+    case CMD_SET_RECORD_STREAM_BUFFER_ATTR:
+        reply_start(&b, tag);
+        put_u32(&b, maxlength > 4u * 1024 * 1024 ? 4u * 1024 * 1024 : maxlength);
+        put_u32(&b, rec->fragsize);
+        put_usec(&b, MIC_DELAY_MS * 1000);
+        break;
+    case CMD_GET_RECORD_STREAM_LATENCY:
+        gettimeofday(&now, NULL);
+        reply_start(&b, tag);
+        put_usec(&b, 0);
+        put_usec(&b, MIC_DELAY_MS * 1000);
+        put_bool(&b, !rec->corked);
+        put_timeval(&b, &tv);
+        put_timeval(&b, &now);
+        put_s64(&b, rec->write_index);
+        put_s64(&b, rec->write_index);
+        break;
+    }
+    if (b.len)
+        send_packet(c, &b);
+    else
+        send_simple_reply(c, tag);
+    free(b.data);
 }
 
 static void cmd_get_playback_latency(struct client *c, uint32_t tag, struct reader *r)
@@ -1272,7 +1646,7 @@ static void cmd_get_server_info(struct client *c, uint32_t tag)
     put_string(&b, "waydroid");
     put_sample_spec(&b, SAMPLE_S16LE, 2, c->srv->out_rate);
     put_string(&b, SINK_NAME);
-    put_string(&b, NULL);
+    put_string(&b, SOURCE_NAME);
     put_u32(&b, 0x414e4c44); /* cookie */
     if (c->version >= 15)
         put_channel_map(&b, 2, stereo);
@@ -1303,8 +1677,14 @@ static void handle_control(struct client *c, const uint8_t *p, size_t len)
         cmd_create_playback_stream(c, tag, &r);
         break;
     case CMD_CREATE_RECORD_STREAM:
-        PINFO("pulse: \"%s\" wants to record; there is no microphone path, refusing", c->name);
-        send_error(c, tag, ERR_NOTSUPPORTED);
+        cmd_create_record_stream(c, tag, &r);
+        break;
+    case CMD_DELETE_RECORD_STREAM:
+    case CMD_CORK_RECORD_STREAM:
+    case CMD_FLUSH_RECORD_STREAM:
+    case CMD_GET_RECORD_STREAM_LATENCY:
+    case CMD_SET_RECORD_STREAM_BUFFER_ATTR:
+        cmd_record_simple(c, cmd, tag, &r);
         break;
     case CMD_DELETE_PLAYBACK_STREAM:
     case CMD_CORK_PLAYBACK_STREAM:
@@ -1327,10 +1707,11 @@ static void handle_control(struct client *c, const uint8_t *p, size_t len)
     case CMD_GET_SERVER_INFO:
         cmd_get_server_info(c, tag);
         break;
-    case CMD_LOOKUP_SINK: {
+    case CMD_LOOKUP_SINK:
+    case CMD_LOOKUP_SOURCE: {
         struct bytes b = { 0 };
         reply_start(&b, tag);
-        put_u32(&b, SINK_INDEX);
+        put_u32(&b, cmd == CMD_LOOKUP_SINK ? SINK_INDEX : SOURCE_INDEX);
         send_packet(c, &b);
         free(b.data);
         break;
@@ -1348,6 +1729,9 @@ static void handle_control(struct client *c, const uint8_t *p, size_t len)
     }
     /* Accepted and ignored: names, properties, subscriptions, sink volume. */
     case CMD_SET_PLAYBACK_STREAM_NAME:
+    case CMD_SET_RECORD_STREAM_NAME:
+    case CMD_UPDATE_RECORD_STREAM_PROPLIST:
+    case CMD_REMOVE_RECORD_STREAM_PROPLIST:
     case CMD_UPDATE_PLAYBACK_STREAM_PROPLIST:
     case CMD_UPDATE_CLIENT_PROPLIST:
     case CMD_REMOVE_PLAYBACK_STREAM_PROPLIST:
@@ -1374,6 +1758,9 @@ static void client_close(struct client *c)
     struct stream *s, *tmp;
     wl_list_for_each_safe(s, tmp, &c->streams, link)
         stream_free(s);
+    struct record *rec, *rtmp;
+    wl_list_for_each_safe(rec, rtmp, &c->records, link)
+        record_free(rec);
     if (c->source)
         wl_event_source_remove(c->source);
     close(c->fd);
@@ -1466,6 +1853,7 @@ static int on_listen(int fd, uint32_t mask, void *data)
         c->index = srv->next_index++;
         snprintf(c->name, sizeof(c->name), "client %u", c->index);
         wl_list_init(&c->streams);
+        wl_list_init(&c->records);
         c->source = wl_event_loop_add_fd(srv->loop, cfd, WL_EVENT_READABLE, on_client, c);
         if (!c->source) {
             close(cfd);
@@ -1544,6 +1932,7 @@ struct pulse_server *pulse_server_new(struct wl_event_loop *loop, const char *so
     srv->listen_source = wl_event_loop_add_fd(loop, srv->listen_fd, WL_EVENT_READABLE,
                                               on_listen, srv);
     srv->timer = wl_event_loop_add_timer(loop, on_timer, srv);
+    srv->record_timer = wl_event_loop_add_timer(loop, on_record_timer, srv);
     return srv;
 }
 
@@ -1575,9 +1964,12 @@ void pulse_server_destroy(struct pulse_server *srv)
         wl_event_source_remove(srv->listen_source);
     if (srv->timer)
         wl_event_source_remove(srv->timer);
+    if (srv->record_timer)
+        wl_event_source_remove(srv->record_timer);
     close(srv->listen_fd);
     unlink(srv->path);
     free(srv->mix);
     free(srv->pcm);
+    free(srv->mic);
     free(srv);
 }
