@@ -277,6 +277,8 @@ install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/anland-bridge.rc" "$ROOTFS/system/
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-logcat.rc" "$ROOTFS/system/etc/init/ds-logcat.rc"
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-gpu-guard.rc" "$ROOTFS/system/etc/init/ds-gpu-guard.rc"
 install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-gpu-guard.sh" "$ROOTFS/system/etc/ds-gpu-guard.sh"
+install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-initctl.rc" "$ROOTFS/system/etc/init/ds-initctl.rc"
+install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-initctl.sh" "$ROOTFS/system/etc/ds-initctl.sh"
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/droidspaces-waydroid.conf" "$ROOTFS/system/etc/droidspaces-waydroid.conf"
 
 # LineageOS registers a physical button shortcut for bugreport. Android init
