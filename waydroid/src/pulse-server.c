@@ -547,6 +547,15 @@ struct pulse_server {
 #define MIC_SILENCE  0.004f
 
 #define TICK_MS 10
+/* Waydroid's audio HAL asks for a buffer of 21 ms. Whenever the bridge is busy
+ * for a moment that runs empty, which is heard as crackling. So at least this
+ * much is requested and kept here; it is also about what the HAL reports to
+ * Android as its delay, which keeps video in sync. */
+#define MIN_QUEUE_MS 80
+/* The Anland app keeps nothing in reserve: it plays what has arrived and puts
+ * a gap where something is late. So sound starts with this much silence, which
+ * then stays ahead of the speaker. */
+#define LEAD_MS 60
 #define MAX_TICK_FRAMES(rate) ((rate) / 10)  /* never catch up more than 100 ms */
 
 static uint64_t mono_ns(void)
@@ -659,11 +668,20 @@ static void send_started(struct stream *s)
     free(b.data);
 }
 
+/* How much to keep queued. */
+static int64_t stream_target(const struct stream *s)
+{
+    int64_t target = (int64_t)usec_to_bytes(s, MIN_QUEUE_MS * 1000);
+    if (target < (int64_t)s->tlength)
+        target = s->tlength;
+    return target < (int64_t)s->ring_cap ? target : (int64_t)s->ring_cap;
+}
+
 /* Ask the client for more data once at least minreq bytes are free. */
 static void stream_request(struct stream *s)
 {
     int64_t queued = (int64_t)s->ring_fill;
-    int64_t missing = (int64_t)s->tlength - queued - s->requested;
+    int64_t missing = stream_target(s) - queued - s->requested;
     if (missing <= 0 || missing < (int64_t)s->minreq)
         return;
     s->requested += missing;
@@ -828,6 +846,11 @@ static int on_timer(void *data)
         srv->clock_running = true;
         srv->clock_start_ns = now;
         srv->frames_done = 0;
+        size_t lead = (size_t)srv->out_rate * LEAD_MS / 1000;
+        int16_t *silence = calloc(lead * srv->out_channels, sizeof(int16_t));
+        if (silence && srv->output)
+            srv->output(srv->output_data, silence, lead, srv->out_channels);
+        free(silence);
     }
     uint64_t target = (now - srv->clock_start_ns) * srv->out_rate / 1000000000ull;
     if (target <= srv->frames_done) {
@@ -1336,12 +1359,12 @@ static void cmd_create_playback_stream(struct client *c, uint32_t tag, struct re
     s->channel = s->index;
     wl_list_insert(c->streams.prev, &s->link);
 
-    s->requested = s->tlength;
+    s->requested = stream_target(s);
     struct bytes b = { 0 };
     reply_start(&b, tag);
     put_u32(&b, s->channel);
     put_u32(&b, s->index);
-    put_u32(&b, s->tlength);              /* initial request */
+    put_u32(&b, (uint32_t)s->requested);  /* initial request */
     put_u32(&b, s->maxlength);
     put_u32(&b, s->tlength);
     put_u32(&b, s->prebuf);
@@ -1989,7 +2012,7 @@ void pulse_server_set_output_format(struct pulse_server *srv, uint32_t rate, uin
 void pulse_server_set_output_latency_us(struct pulse_server *srv, uint64_t usec)
 {
     if (srv)
-        srv->out_latency_us = usec;
+        srv->out_latency_us = usec + LEAD_MS * 1000;
 }
 
 void pulse_server_destroy(struct pulse_server *srv)
