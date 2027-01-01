@@ -38,7 +38,8 @@ void pulse_server_set_output_format(struct pulse_server *srv, uint32_t rate, uin
 void pulse_server_set_output_latency_us(struct pulse_server *srv, uint64_t usec);
 
 /* The microphone: its rate, and interleaved PCM as it arrives. Only kept for
- * about a second, and only passed on while a client records. */
+ * about a second, and only passed on while a client records. Rate 0: the
+ * microphone is gone; what was kept is dropped. */
 void pulse_server_set_input_format(struct pulse_server *srv, uint32_t rate);
 void pulse_server_input(struct pulse_server *srv, const int16_t *pcm, size_t frames,
                         uint32_t channels);

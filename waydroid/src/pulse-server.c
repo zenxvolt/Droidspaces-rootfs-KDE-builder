@@ -1132,6 +1132,11 @@ static int on_record_timer(void *data)
 
 void pulse_server_set_input_format(struct pulse_server *srv, uint32_t rate)
 {
+    if (srv && rate == 0) {
+        free(srv->mic);
+        srv->mic = NULL;
+        return;
+    }
     if (!srv || rate < 8000 || rate > 192000 || (srv->mic && rate == srv->mic_rate))
         return;
     void *mic = calloc(rate, sizeof(*srv->mic));

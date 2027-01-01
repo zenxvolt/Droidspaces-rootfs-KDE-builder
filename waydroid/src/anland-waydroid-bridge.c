@@ -1101,6 +1101,7 @@ static void session_teardown(struct bridge *b)
     if (b->audio_source) { wl_event_source_remove(b->audio_source); b->audio_source = NULL; }
     b->audio_fd = -1;
     b->mic_channels = 0;
+    pulse_server_set_input_format(b->pulse, 0);
     if (b->ready_source) { wl_event_source_remove(b->ready_source); b->ready_source = NULL; }
     if (b->data_source) { wl_event_source_remove(b->data_source); b->data_source = NULL; }
     for (int i = 0; i < b->target_count; i++) {
