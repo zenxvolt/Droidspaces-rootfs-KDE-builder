@@ -193,7 +193,7 @@ if [[ -z "$TOOLS_DIR" ]]; then
   "$SCRIPT_DIR/build-tools.sh" -o "$WORK/tools" -w "$WORK/tools-work"
   TOOLS_DIR="$WORK/tools"
 fi
-for tool in ds-waydroid-init anland-waydroid-bridge ds-net-probe; do
+for tool in ds-waydroid-init anland-waydroid-bridge ds-net-probe ds-app-proxy; do
   [[ -x "$TOOLS_DIR/$tool" ]] || die "missing helper program: $TOOLS_DIR/$tool"
   file -b "$TOOLS_DIR/$tool" 2>/dev/null | grep -q "aarch64" \
     || echo "warning: $tool is not an ARM64 program; this rootfs will only run on its own architecture" >&2
@@ -277,6 +277,8 @@ install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/anland-bridge.rc" "$ROOTFS/system/
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-logcat.rc" "$ROOTFS/system/etc/init/ds-logcat.rc"
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-gpu-guard.rc" "$ROOTFS/system/etc/init/ds-gpu-guard.rc"
 install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-gpu-guard.sh" "$ROOTFS/system/etc/ds-gpu-guard.sh"
+install -m 0755 -o 0 -g 2000 "$TOOLS_DIR/ds-app-proxy" "$ROOTFS/system/bin/ds-app-proxy"
+install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-app-proxy.rc" "$ROOTFS/system/etc/init/ds-app-proxy.rc"
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-initctl.rc" "$ROOTFS/system/etc/init/ds-initctl.rc"
 install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-initctl.sh" "$ROOTFS/system/etc/ds-initctl.sh"
 install -m 0644 -o 0 -g 0 "$SCRIPT_DIR/rootfs/droidspaces-waydroid.conf" "$ROOTFS/system/etc/droidspaces-waydroid.conf"

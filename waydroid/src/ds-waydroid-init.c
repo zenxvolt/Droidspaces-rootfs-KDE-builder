@@ -630,7 +630,7 @@ static void write_properties(const struct settings *st, bool gpu)
                     bridge_gpu = !strcmp(value, "auto") ? -1 : atoi(value) != 0;
                 continue;
             }
-            if (!strncmp(s, "init.", 5) || !strncmp(s, "gpu.", 4))
+            if (!strncmp(s, "init.", 5) || !strncmp(s, "gpu.", 4) || !strncmp(s, "net.app_proxy=", 14))
                 continue;
             if (!strncmp(s, "sys.use_memfd=", 14))
                 memfd_set = true;
