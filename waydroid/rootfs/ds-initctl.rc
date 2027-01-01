@@ -1,0 +1,10 @@
+# Lets "droidspaces stop" shut Android down cleanly. Installed by the
+# Droidspaces Waydroid rootfs builder. See /system/etc/ds-initctl.sh.
+service ds-initctl /system/bin/sh /system/etc/ds-initctl.sh
+    class core
+    user root
+    group root
+    disabled
+
+on post-fs-data
+    start ds-initctl
