@@ -293,6 +293,26 @@ fi
 # enumerating codecs. Mainline Waydroid ships software Codec2.
 python3 "$SCRIPT_DIR/remove-unused-omx.py" "$ROOTFS"
 
+# Apps in the container must not share user IDs with the phone's apps: the
+# phone's kernel would refuse some of them the network (shift-app-uids.py).
+python3 "$SCRIPT_DIR/shift-app-uids.py" "$ROOTFS/system/framework/services.jar"
+install -m 0755 -o 0 -g 0 "$SCRIPT_DIR/rootfs/ds-recompile-services.sh" "$ROOTFS/system/etc/ds-recompile-services.sh"
+if [[ "$(uname -m)" == aarch64 ]]; then
+  log "Recompiling Android's system server"
+  # dex2oat from the image itself, in a chroot. Private mounts: they vanish
+  # with the shell, whatever happens.
+  unshare -m bash -euc '
+    root="$1"; mount --make-rprivate /
+    mount -t tmpfs tmpfs "$root/tmp"; mkdir -p "$root/apex"
+    mount --bind "$root/system/apex" "$root/apex"
+    mount -t proc proc "$root/proc"; mount --rbind /dev "$root/dev"
+    libs=/apex/com.android.art/lib64:/apex/com.android.i18n/lib64:/apex/com.android.runtime/lib64/bionic:/system/lib64
+    LD_LIBRARY_PATH="$libs" PATH=/system/bin chroot "$root" /system/bin/sh /system/etc/ds-recompile-services.sh /tmp
+  ' _ "$ROOTFS" || die "cannot recompile services.jar"
+else
+  echo "warning: not an ARM64 machine, so the system server stays uncompiled; Android will start slowly" >&2
+fi
+
 # Adreno GPU drivers. They replace Waydroid's gralloc.gbm.so (which needs a
 # DRM device phones do not have) and add the *_kgsl EGL/GLES libraries.
 # /sbin/init only switches Android to them when the phone has /dev/kgsl-3d0.
