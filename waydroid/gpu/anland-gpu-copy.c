@@ -153,9 +153,14 @@ static int gl_setup(char *msg, size_t msg_len)
         return -ENODEV;
     }
     const char *exts = eglQueryString(g_dpy, EGL_EXTENSIONS);
-    if (!has_ext(exts, "EGL_EXT_image_dma_buf_import")) {
+    const char *vendor = eglQueryString(g_dpy, EGL_VENDOR);
+    /* Android's libEGL sits between us and Mesa. It lists only extensions it
+     * knows, and dma-buf import is not one of them even when the driver has
+     * it. There the first import shows whether it works (import_dmabuf). */
+    bool android_egl = vendor && !strcmp(vendor, "Android");
+    if (!android_egl && !has_ext(exts, "EGL_EXT_image_dma_buf_import")) {
         snprintf(msg, msg_len, "the EGL driver (%s) cannot import dma-bufs",
-                 eglQueryString(g_dpy, EGL_VENDOR));
+                 vendor ? vendor : "?");
         return -ENOTSUP;
     }
     g_has_modifiers = has_ext(exts, "EGL_EXT_image_dma_buf_import_modifiers");
