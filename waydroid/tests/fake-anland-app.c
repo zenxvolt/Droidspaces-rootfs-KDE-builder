@@ -43,10 +43,12 @@ static void send_audio_format(int fd, uint32_t role, uint32_t channels)
 static void send_microphone(int fd, double t)
 {
     static long sent;
+    const char *level = getenv("FAKE_MIC_LEVEL");
+    double peak = level ? atof(level) : 10000;
     struct { struct audio_msg h; int16_t pcm[480]; } __attribute__((packed)) m;
     while (sent + 480 <= (long)(t * 48000)) {
         for (int i = 0; i < 480; i++)
-            m.pcm[i] = (int16_t)(10000 * sin(2 * M_PI * 1000 * (double)(sent + i) / 48000));
+            m.pcm[i] = (int16_t)(peak * sin(2 * M_PI * 1000 * (double)(sent + i) / 48000));
         m.h = (struct audio_msg){ .type = AUDIO_MSG_PCM, .size = sizeof(m.pcm) };
         send(fd, &m, sizeof(m), MSG_NOSIGNAL | MSG_DONTWAIT);
         sent += 480;

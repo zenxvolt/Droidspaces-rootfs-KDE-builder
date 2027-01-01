@@ -286,6 +286,14 @@ PY
     arecord -q -D pulse -t raw -f S16_LE -r 16000 -c 1 -d 2 "$d/mic.raw" >"$d/arecord.log" 2>&1 || rec_rc=$?
   rec_ms=$(( ($(date +%s%N) - start) / 1000000 ))
   wait "$apid" || true
+  # A microphone as quiet as a real phone's must come out louder.
+  FAKE_MIC_LEVEL=600 "$T/fake-app" "$d/display.sock" 320 480 0 "$d/frame" "$d/unused.raw" 5 \
+    >>"$d/mic-app.log" 2>&1 & apid=$!
+  PIDS+=("$apid")
+  sleep 1
+  PULSE_RUNTIME_PATH="$d/xdg/pulse" HOME="$d" timeout 20 \
+    arecord -q -D pulse -t raw -f S16_LE -r 16000 -c 1 -d 3 "$d/faint.raw" >>"$d/arecord.log" 2>&1 || true
+  wait "$apid" || true
   # Without the app there is nothing to hear, but recording must not hang.
   quiet_rc=0
   PULSE_RUNTIME_PATH="$d/xdg/pulse" HOME="$d" timeout 20 \
@@ -305,6 +313,15 @@ assert 995 <= crossings <= 1005, f"tone is {crossings} Hz, expected 1000"
 assert 9000 <= max(seg) <= 10500, f"peak is {max(seg)}, expected about 10000"
 for i in range(0, len(seg) - 32, 32):
     assert max(seg[i:i + 32]) > 5000, f"gap at sample {i}"
+PY
+  check "a faint microphone is raised without distortion" python3 - "$d/faint.raw" <<'PY'
+import math, struct, sys
+data = open(sys.argv[1], 'rb').read()
+s = struct.unpack('<%dh' % (len(data) // 2), data)[-16000:]
+peak = max(s)
+assert 6000 <= peak <= 8500, f"peak is {peak}, expected about 7000 from 600"
+rms = math.sqrt(sum(v * v for v in s) / len(s))
+assert abs(rms / peak - 0.707) < 0.02, f"not a clean tone: rms/peak {rms / peak:.3f}"
 PY
   check "recording without the app gives silence" test "$quiet_rc" -eq 0 -a \
     "$(tr -d '\0' <"$d/quiet.raw" | wc -c)" -eq 0 -a "$(stat -c %s "$d/quiet.raw")" -ge 180000

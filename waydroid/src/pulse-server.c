@@ -532,10 +532,19 @@ struct pulse_server {
     uint32_t mic_rate;
     uint64_t mic_frames;            /* received so far; frame n is at n % mic_rate */
     uint64_t mic_last_ns;
+    float mic_fixed_gain;           /* 0 = automatic */
+    float mic_level, mic_gain;      /* state of the automatic gain */
 };
 
 #define MIC_DELAY_MS 40             /* kept in hand against uneven delivery */
 #define MIC_MAX_DELAY_MS 200
+
+/* Automatic gain. Phones deliver the raw microphone very quietly (speech on a
+ * Poco F5 peaks at 3 to 10 % of full scale). Quiet sound is raised towards
+ * MIC_TARGET; what is loud enough already, and silence, stay as they are. */
+#define MIC_TARGET   0.25f
+#define MIC_MAX_GAIN 12.0f
+#define MIC_SILENCE  0.004f
 
 #define TICK_MS 10
 #define MAX_TICK_FRAMES(rate) ((rate) / 10)  /* never catch up more than 100 ms */
@@ -1148,6 +1157,8 @@ void pulse_server_set_input_format(struct pulse_server *srv, uint32_t rate)
     srv->mic_rate = rate;
     srv->mic_frames = 0;
     srv->mic_last_ns = 0;
+    srv->mic_level = 0;
+    srv->mic_gain = 1;
     struct client *c;
     wl_list_for_each(c, &srv->clients, link) {
         struct record *rec;
@@ -1161,12 +1172,34 @@ void pulse_server_input(struct pulse_server *srv, const int16_t *pcm, size_t fra
 {
     if (!srv || !srv->mic || channels < 1)
         return;
+    const float rate = (float)srv->mic_rate;
+    const float decay = expf(-1.0f / (rate * 0.3f));          /* the level falls slowly, */
+    const float rise = 1.0f - expf(-1.0f / (rate * 0.25f));   /* the gain rises slowly */
+    const float drop = 1.0f - expf(-1.0f / (rate * 0.002f));  /* and gives way at once */
     for (size_t i = 0; i < frames; i++) {
         float *f = srv->mic[srv->mic_frames++ % srv->mic_rate];
         f[0] = pcm[i * channels] / 32768.0f;
         f[1] = channels > 1 ? pcm[i * channels + 1] / 32768.0f : f[0];
+        float gain = srv->mic_fixed_gain;
+        if (gain <= 0) {
+            float loud = fmaxf(fabsf(f[0]), fabsf(f[1]));
+            srv->mic_level = fmaxf(loud, srv->mic_level * decay);
+            if (srv->mic_level > MIC_SILENCE) {
+                float want = fminf(MIC_MAX_GAIN, fmaxf(1.0f, MIC_TARGET / srv->mic_level));
+                srv->mic_gain += (want - srv->mic_gain) * (want > srv->mic_gain ? rise : drop);
+            }
+            gain = srv->mic_gain;
+        }
+        f[0] = fmaxf(-1.0f, fminf(1.0f, f[0] * gain));
+        f[1] = fmaxf(-1.0f, fminf(1.0f, f[1] * gain));
     }
     srv->mic_last_ns = mono_ns();
+}
+
+void pulse_server_set_input_gain(struct pulse_server *srv, float gain)
+{
+    if (srv)
+        srv->mic_fixed_gain = gain;
 }
 
 /* ---- commands ---- */

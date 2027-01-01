@@ -41,6 +41,8 @@ void pulse_server_set_output_latency_us(struct pulse_server *srv, uint64_t usec)
  * about a second, and only passed on while a client records. Rate 0: the
  * microphone is gone; what was kept is dropped. */
 void pulse_server_set_input_format(struct pulse_server *srv, uint32_t rate);
+/* Loudness of the microphone: a factor, or 0 to raise quiet sound by itself. */
+void pulse_server_set_input_gain(struct pulse_server *srv, float gain);
 void pulse_server_input(struct pulse_server *srv, const int16_t *pcm, size_t frames,
                         uint32_t channels);
 

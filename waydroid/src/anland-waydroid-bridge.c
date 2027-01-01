@@ -161,6 +161,7 @@ struct config {
     char gpu_copy_helper[PATH_MAX];
     int wait_for_display_ms; /* hold the first configure this long for a real size */
     int ui_width_dp;         /* pick the Android density so the short side is this many dp */
+    float mic_gain;              /* factor, 0 = automatic */
     char pulse_socket[PATH_MAX]; /* where Android's audio looks for PulseAudio; "off" = none */
 };
 
@@ -2392,6 +2393,8 @@ static void config_set(struct config *c, const char *key, const char *value)
         c->wait_for_display_ms = atoi(value) * 1000;
     else if (!strcmp(key, "ui_width_dp"))
         c->ui_width_dp = atoi(value);
+    else if (!strcmp(key, "mic_gain"))
+        c->mic_gain = !strcmp(value, "auto") ? 0 : strtof(value, NULL);
     else if (!strcmp(key, "pulse_socket"))
         snprintf(c->pulse_socket, sizeof(c->pulse_socket), "%s", value);
     else if (!strcmp(key, "verbose"))
@@ -2480,6 +2483,7 @@ static void usage(const char *argv0)
         "  --gpu_copy_helper PATH the helper that does it (default " DEFAULT_GPU_COPY_HELPER ")\n"
         "  --wait_for_display S   seconds to wait for the Anland app before using the default size\n"
         "  --ui_width_dp N        choose Android's density so the short screen side is N dp (0 = off)\n"
+        "  --mic_gain N|auto      loudness of the microphone (default auto)\n"
         "  --pulse_socket PATH    PulseAudio socket for Android's sound (default\n"
         "                         <runtime_dir>/pulse/native, \"off\" for none)\n"
         "  --log FILE             also write messages to FILE\n"
@@ -2601,6 +2605,7 @@ int main(int argc, char **argv)
 
     if (c->pulse_socket[0] && strcmp(c->pulse_socket, "off") != 0) {
         b->pulse = pulse_server_new(b->loop, c->pulse_socket, on_pcm, b);
+        pulse_server_set_input_gain(b->pulse, c->mic_gain);
         if (b->pulse)
             INFO("sound: PulseAudio socket for Android at %s", c->pulse_socket);
         else
