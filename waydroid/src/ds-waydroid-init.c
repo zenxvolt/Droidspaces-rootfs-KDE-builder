@@ -711,6 +711,41 @@ static bool kernel_runs_32bit(void)
     return true;
 }
 
+/* KernelSU-based root managers watch the kernel for a system process renaming
+ * packages.list.tmp to <anything>/system/packages.list. They take that for the
+ * phone installing an app and look for the manager app and the apps with root
+ * in the list. Some versions do not notice that it happened in a container:
+ * they find none of the phone's apps here, and the phone's root manager and
+ * root grants stop working until the phone restarts.
+ *
+ * The kernel compares the path inside the filesystem, which a bind mount does
+ * not change. So the directory is stored under another name and mounted where
+ * Android expects it. */
+#define SYSTEM_DATA_STORE "/data/ds-system"
+#define SYSTEM_DATA       "/data/system"
+
+static bool hide_package_list(void)
+{
+    /* Installed before this existed: keep Android's settings. */
+    if (!exists(SYSTEM_DATA_STORE) && exists(SYSTEM_DATA) &&
+        rename(SYSTEM_DATA, SYSTEM_DATA_STORE) < 0) {
+        FAIL("%s: cannot move it to %s: %s", SYSTEM_DATA, SYSTEM_DATA_STORE, strerror(errno));
+        return false;
+    }
+    if (mkdir(SYSTEM_DATA_STORE, 0775) == 0) {
+        if (chown(SYSTEM_DATA_STORE, 1000, 1000) < 0 || chmod(SYSTEM_DATA_STORE, 0775) < 0)
+            WARN("%s: cannot set its owner: %s", SYSTEM_DATA_STORE, strerror(errno));
+    }
+    mkdir(SYSTEM_DATA, 0775);
+    if (mount(SYSTEM_DATA_STORE, SYSTEM_DATA, NULL, MS_BIND, NULL) < 0) {
+        FAIL("%s: cannot mount %s there: %s", SYSTEM_DATA, SYSTEM_DATA_STORE, strerror(errno));
+        FAIL("        Starting Android anyway could disable root on the phone.");
+        return false;
+    }
+    INFO("protect: Android's package list is hidden from the phone's root manager");
+    return true;
+}
+
 /* A failed Android boot ends in a reboot, and Droidspaces restarts the
  * container. Without a limit that repeats forever and drains the battery.
  * Returns false after too many starts in a short time. */
@@ -1213,6 +1248,8 @@ int main(int argc, char **argv)
     /* Android treats /data as its own mount; give it one. */
     if (!is_mountpoint("/data") && mount("/data", "/data", NULL, MS_BIND | MS_REC, NULL) < 0)
         WARN("/data: cannot make it a mount point: %s", strerror(errno));
+    if (!hide_package_list())
+        goto stuck;
 
     struct settings settings = { 0 };
     /* Read the init.* switches before rebuilding /dev. */
