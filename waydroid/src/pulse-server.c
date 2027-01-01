@@ -952,9 +952,10 @@ static void stream_write(struct stream *s, int64_t offset, uint32_t seek, const 
      * The ALSA plugin and ordinary clients always append. */
     (void)offset;
     (void)seek;
+    /* May go below zero: the ALSA plugin writes more than it was asked for.
+     * The client subtracts that from later requests, so they must include it;
+     * otherwise it waits forever for room that it does not hear about. */
     s->requested -= (int64_t)n;
-    if (s->requested < 0)
-        s->requested = 0;
     s->write_index += (int64_t)n;
     size_t room = s->ring_cap - s->ring_fill;
     if (n > room) {
