@@ -1023,6 +1023,75 @@ static void protect_proc_sys(void)
     }
 }
 
+/* The phone's vibration motor. Waydroid's vibrator service is changed by the
+ * builder to write to /dev/ds-vibrator instead of /sys/class/leds/vibrator.
+ * Must run after /dev was rebuilt and before /sys becomes read-only. */
+#define VIBRATOR_DIR "/dev/ds-vibrator"
+
+static bool is_motor(const char *event, char *name, size_t size)
+{
+    char path[PATH_MAX], caps[256];
+    snprintf(path, sizeof(path), "/sys/class/input/%s/device/capabilities/ff", event);
+    if (!read_first_line(path, caps, sizeof(caps)) || !strpbrk(caps, "123456789abcdef"))
+        return false;
+    /* A game controller also vibrates, but it has buttons. */
+    snprintf(path, sizeof(path), "/sys/class/input/%s/device/capabilities/key", event);
+    if (read_first_line(path, caps, sizeof(caps)) && strpbrk(caps, "123456789abcdef"))
+        return false;
+    snprintf(path, sizeof(path), "/sys/class/input/%s/device/name", event);
+    if (!read_first_line(path, name, size))
+        snprintf(name, size, "%s", event);
+    return true;
+}
+
+static void setup_vibrator(void)
+{
+    char real[PATH_MAX];
+    if (exists("/sys/class/leds/vibrator/activate") &&
+        realpath("/sys/class/leds/vibrator", real)) {
+        mkdir(VIBRATOR_DIR, 0755);
+        if (mount(real, VIBRATOR_DIR, NULL, MS_BIND, NULL) == 0) {
+            INFO("vibration: Android uses %s", real);
+            return;
+        }
+        WARN("vibration: cannot pass on %s: %s", real, strerror(errno));
+        rmdir(VIBRATOR_DIR);
+        return;
+    }
+
+    DIR *d = g_can_mknod ? opendir("/sys/class/input") : NULL;
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        char name[128], path[PATH_MAX], number[32];
+        unsigned major_nr, minor_nr;
+        if (strncmp(e->d_name, "event", 5) || !is_motor(e->d_name, name, sizeof(name)))
+            continue;
+        snprintf(path, sizeof(path), "/sys/class/input/%s/dev", e->d_name);
+        if (!read_first_line(path, number, sizeof(number)) ||
+            sscanf(number, "%u:%u", &major_nr, &minor_nr) != 2)
+            continue;
+        /* Not in /dev/input: Android would take it for its own input device.
+         * Only the bridge, which runs as root, opens it. */
+        if (mknod("/dev/ds-haptics", S_IFCHR | 0600, makedev(major_nr, minor_nr)) < 0)
+            continue;
+        static const char *const files[] = { "state", "duration", "activate" };
+        mkdir(VIBRATOR_DIR, 0755);
+        for (int i = 0; i < 3; i++) {
+            snprintf(path, sizeof(path), VIBRATOR_DIR "/%s", files[i]);
+            /* "state" has no meaning here; anything written to it is lost. */
+            int rc = i ? mkfifo(path, 0600) : symlink("/dev/null", path);
+            if (rc < 0 || (i && chown(path, 1000, 1000) < 0))
+                WARN("vibration: cannot create %s: %s", path, strerror(errno));
+        }
+        INFO("vibration: Android uses \"%s\" (%s)", name, e->d_name);
+        closedir(d);
+        return;
+    }
+    if (d)
+        closedir(d);
+    INFO("vibration: no motor found (Hardware Access turned on?)");
+}
+
 static void protect_host(void)
 {
     protect_proc_sys();
@@ -1299,6 +1368,7 @@ int main(int argc, char **argv)
         WARN("%d problem(s) above, continuing anyway because init.ignore_errors=1", g_problems);
     }
 
+    setup_vibrator();
     if (settings.unprotected) {
         WARN("init.unprotected=1: Android can change the phone's kernel settings");
     } else {

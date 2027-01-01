@@ -63,6 +63,7 @@
 #include "display-geometry.h"
 #include "gpu-copy-protocol.h"
 #include "pulse-server.h"
+#include "vibrator.h"
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
@@ -2603,6 +2604,7 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    vibrator_start(b->loop, "/dev/ds-vibrator", "/dev/ds-haptics");
     if (c->pulse_socket[0] && strcmp(c->pulse_socket, "off") != 0) {
         b->pulse = pulse_server_new(b->loop, c->pulse_socket, on_pcm, b);
         pulse_server_set_input_gain(b->pulse, c->mic_gain);

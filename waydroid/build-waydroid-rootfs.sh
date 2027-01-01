@@ -295,6 +295,8 @@ fi
 # enumerating codecs. Mainline Waydroid ships software Codec2.
 python3 "$SCRIPT_DIR/remove-unused-omx.py" "$ROOTFS"
 
+python3 "$SCRIPT_DIR/redirect-vibrator.py" "$ROOTFS"
+
 # Apps in the container must not share user IDs with the phone's apps: the
 # phone's kernel would refuse some of them the network (shift-app-uids.py).
 python3 "$SCRIPT_DIR/shift-app-uids.py" "$ROOTFS/system/framework/services.jar"
