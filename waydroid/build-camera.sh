@@ -60,16 +60,12 @@ rm -f obj/*
 find gen/src -name '*.cpp' -print0 |
   xargs -0 -P "$(nproc)" -I{} sh -c 'src="$1"; shift; exec "$@" -w -c "$src" -o "obj/$(echo "$src" | tr / _).o"' _ {} "${cxx[@]}"
 "$BIN/llvm-ar" rcs obj/libgen.a obj/*.o
-stub() { # library, define
-  "$BIN/clang" --target=aarch64-linux-android33 -shared -nostdlib "-D$2" -w -Wl,-soname,"$1.so" \
-    -o "obj/$1.so" "$SCRIPT_DIR/camera/platform-stubs.c"
-}
-stub libbinder_ndk STUB_BINDER
-mv obj/libbinder_ndk.so obj/libbinder_platform.so
-stub libcamera_metadata STUB_METADATA
+"$BIN/clang" --target=aarch64-linux-android33 -shared -nostdlib -w -Wl,-soname,libcamera_metadata.so \
+  -o obj/libcamera_metadata.so "$SCRIPT_DIR/camera/platform-stubs.c"
 "${cxx[@]}" -Wall -Werror -static-libstdc++ -Wl,--gc-sections -s \
-  -o "$OUT_DIR/vendor/bin/hw/ds-camera-provider" "$SCRIPT_DIR/camera/ds-camera-provider.cpp" \
-  obj/libgen.a obj/libbinder_platform.so obj/libcamera_metadata.so -lbinder_ndk -llog
+  -o "$OUT_DIR/vendor/bin/hw/ds-camera-provider" \
+  "$SCRIPT_DIR/camera/ds-camera-provider.cpp" "$SCRIPT_DIR/camera/platform.cpp" \
+  obj/libgen.a obj/libcamera_metadata.so -lbinder_ndk -llog -ldl
 install -D -m 0644 "$SCRIPT_DIR/camera/ds-camera.xml" "$OUT_DIR/vendor/etc/vintf/manifest/ds-camera.xml"
 install -D -m 0644 "$SCRIPT_DIR/camera/ds-camera.rc" "$OUT_DIR/vendor/etc/init/ds-camera.rc"
 ls -l "$OUT_DIR/vendor/bin/hw/ds-camera-provider"
