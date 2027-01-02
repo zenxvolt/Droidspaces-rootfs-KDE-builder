@@ -40,12 +40,10 @@ for path in camera/common camera/device camera/metadata camera/provider common c
   includes+=(-I "aidl-${path//\//-}")
 done
 fetch system/media camera/include metadata-include
-mkdir -p include/android
-for header in binder_manager.h binder_process.h binder_stability.h; do
-  [[ -s "include/android/$header" ]] || curl -fsSL --retry 5 --retry-delay 10 \
-    "$AOSP_URL/frameworks/native/+/refs/tags/$AOSP_TAG/libs/binder/ndk/include_platform/android/$header?format=TEXT" |
-    base64 -d > "include/android/$header"
-done
+# The NDK had binder's C++ headers only up to some release, and never the ones
+# for services. Both belong to Android 13 here anyway.
+fetch frameworks/native libs/binder/ndk/include_cpp binder-cpp
+fetch frameworks/native libs/binder/ndk/include_platform binder-platform
 
 rm -rf gen; mkdir -p gen/include gen/src obj
 for dir in aidl-*; do
@@ -56,7 +54,7 @@ done
 
 cxx=("$BIN/clang++" --target=aarch64-linux-android33 -std=c++17 -O2 -fPIC -ffunction-sections -fdata-sections
      -fvisibility=hidden -fvisibility-inlines-hidden -D__ANDROID_VNDK__
-     -Iinclude -Imetadata-include -I"$SCRIPT_DIR/camera/include" -Igen/include)
+     -Ibinder-cpp -Ibinder-platform -Imetadata-include -I"$SCRIPT_DIR/camera/include" -Igen/include)
 rm -f obj/*
 find gen/src -name '*.cpp' -print0 |
   xargs -0 -P "$(nproc)" -I{} sh -c 'src="$1"; shift; exec "$@" -w -c "$src" -o "obj/$(echo "$src" | tr / _).o"' _ {} "${cxx[@]}"
