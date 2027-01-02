@@ -54,7 +54,8 @@ done
 
 cxx=("$BIN/clang++" --target=aarch64-linux-android33 -std=c++17 -O2 -fPIC -ffunction-sections -fdata-sections
      -fvisibility=hidden -fvisibility-inlines-hidden -D__ANDROID_VNDK__
-     -Ibinder-cpp -Ibinder-platform -Imetadata-include -I"$SCRIPT_DIR/camera/include" -Igen/include)
+     -isystem binder-cpp -isystem binder-platform -isystem metadata-include
+     -I"$SCRIPT_DIR/camera/include" -isystem gen/include)
 rm -f obj/*
 find gen/src -name '*.cpp' -print0 |
   xargs -0 -P "$(nproc)" -I{} sh -c 'src="$1"; shift; exec "$@" -w -c "$src" -o "obj/$(echo "$src" | tr / _).o"' _ {} "${cxx[@]}"
