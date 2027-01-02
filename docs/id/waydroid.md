@@ -14,7 +14,7 @@ Container Droidspaces
 ```
 
 > [!WARNING]
-> **Status: eksperimental.** Android sudah boot dan tampil di Anland pada ponsel uji dengan renderer software serta GPU Adreno 725. Gunakan `gpu.mode=off` untuk memilih renderer software di [Pengaturan](#3-pengaturan).
+> **Status: eksperimental.** Dipakai di Poco F5 (Adreno 725, kernel 5.10) dan Poco X5 (Adreno 619, kernel 5.4) dengan penggambaran GPU, internet, suara, mikrofon, dan getar. Gunakan `gpu.mode=off` untuk memilih renderer software di [Pengaturan](#3-pengaturan).
 
 ## Yang berfungsi dan yang belum
 
@@ -24,11 +24,14 @@ Container Droidspaces
 | Sentuhan | Multi-sentuh. |
 | Keyboard | Tombol fisik diteruskan. Untuk mengetik, pakai keyboard layar milik Android. |
 | Mouse | Klik kiri atau seret diteruskan sebagai ketukan atau usapan jari. Tidak ada kursor dan roda gulir. |
-| Akselerasi GPU | Khusus Snapdragon (Adreno): OpenGL ES lewat Mesa freedreno di atas KGSL, dan Vulkan (Mesa turnip) bila diaktifkan. OpenGL ES terverifikasi di Adreno 725. Vulkan masih perlu pengujian pada ponsel. |
+| Akselerasi GPU | Khusus Snapdragon (Adreno): OpenGL ES lewat Mesa freedreno di atas KGSL, dan Vulkan (Mesa turnip) bila diaktifkan. OpenGL ES terverifikasi di Adreno 725 dan 619. Vulkan masih perlu pengujian pada ponsel. |
 | Clipboard | Teks bisa disalin dan ditempel antara Anland dan Android di Waydroid. |
-| Suara | Keluar dari aplikasi Anland, lewat kanal audio milik Anland sendiri seperti desktop Linux di Anland. Tidak perlu Termux atau pengaturan PulseAudio. |
-| Kamera, sensor, mikrofon | Belum ada. |
-| Jaringan | Jaringan NAT Droidspaces; Android mendapat alamat lewat DHCP seperti di host Waydroid biasa. HTTPS di Jelly berhasil lewat NAT Droidspaces di VM Linux. |
+| Suara | Keluar dari aplikasi Anland, lewat kanal audio milik Anland sendiri. Tidak perlu Termux atau pengaturan PulseAudio. Volume Waydroid dan volume media ponsel terpisah: naikkan keduanya. |
+| Mikrofon | Lewat Anland. Nyalakan **Forward microphone to desktop** di pengaturan Anland, izinkan Mikrofon untuk Anland di Android, lalu buka ulang Anland. Selama sakelar itu menyala Anland terus mengambil suara, juga saat tidak ada yang merekam. |
+| Getar | Motor getar ponsel, dengan Hardware Access. Terverifikasi di Poco F5 dan Poco X5. |
+| Kamera, senter, sensor | Belum ada. |
+| Google Play | Ada di build `GAPPS`. Play Store terbuka sampai halaman masuk; login belum diuji. Waydroid tidak lolos Play Integrity, jadi sebagian aplikasi bank menolak berjalan. |
+| Jaringan | Jaringan NAT Droidspaces; Android mendapat alamat lewat DHCP. Aplikasi bisa internet di Poco F5 dan Poco X5, yang firewall-nya memblokir dengan cara berbeda ([penjelasan](#internet-untuk-aplikasi)). |
 
 ## Syarat
 
@@ -66,7 +69,7 @@ sudo ./waydroid/build-waydroid-rootfs.sh -G gpu-aarch64
 2. Di pengaturan container:
    - nyalakan **Anland Display**;
    - nyalakan **mode privileged** dengan `nocaps` dan `noseccomp`;
-   - nyalakan **SELinux permissive**;
+   - **SELinux permissive** tidak diperlukan di Poco X5. Nyalakan hanya bila `/ds-waydroid-boot.log` menunjukkan mount yang ditolak;
    - di ponsel Snapdragon, nyalakan **Hardware Access** agar Android bisa memakai GPU;
    - biarkan jaringan di **NAT** (di mode host Android akan mengubah routing ponsel, jadi di sana Android tidak diberi jaringan);
    - biarkan **Configure PulseAudio** mati, sesuai saran Anland: suara lewat aplikasi Anland;
@@ -87,6 +90,9 @@ Semua pengaturan ada di satu berkas di dalam rootfs: `/system/etc/droidspaces-wa
 | `bridge.ui_width_dp` | Menentukan kepadatan sebelum SurfaceFlinger mulai, berdasarkan sisi pendek `bridge.default_width` / `bridge.default_height` setelah `render_scale` diterapkan. `400` cocok untuk ponsel. Angka lebih kecil memperbesar UI. `ro.sf.lcd_density` eksplisit punya prioritas. |
 | `bridge.max_fps` | Batas refresh yang diumumkan ke Android. Dengan `auto`, mode GPU mengikuti refresh Anland dan mode CPU membatasi ke 30 Hz. Nilai angka menetapkan batas eksplisit. |
 | `bridge.gpu_copy` | Siapa yang menyalin frame Android ke buffer Anland. `auto` (bawaan) menyerahkannya ke GPU bila Android menggambar dengan GPU. `0` selalu memakai CPU. |
+| `bridge.mic_gain` | Keras suara mikrofon. `auto` (bawaan) menaikkan suara pelan ke tingkat bicara normal; angka berarti penguatan tetap, misalnya `6`. |
+| `bridge.vibration_strength` | Kekuatan getar dalam persen (bawaan `100`, `0` mematikan). Hanya untuk ponsel dengan motor force-feedback seperti Poco F5. |
+| `net.app_proxy` | `auto` (bawaan) memakai proxy hanya bila firewall ponsel memblokir aplikasi. `on` selalu, `off` tidak pernah. |
 | `bridge.wait_for_display` | Berapa detik Android menunggu aplikasi Anland sebelum memakai ukuran bawaan. |
 | baris `kunci=nilai` lainnya | Properti sistem Android. |
 
@@ -139,6 +145,9 @@ Untuk masalah jaringan atau suara, jalankan `ds-waydroid-diag` di shell di dalam
 | `Android was started 5 times within three minutes` | Android terus-menerus restart. Penyebabnya ada di `dmesg`. Penyalaan dihentikan sementara untuk menghemat baterai; jalankan container lagi untuk mencoba ulang. |
 | `cannot reach the Anland daemon at /run/display.sock` | **Anland Display** mati untuk container ini. |
 | `cannot map Anland buffer` | Buffer layar ponsel ini tidak bisa ditulis oleh CPU, padahal jembatan ini membutuhkannya. |
+| Halaman web terus memuat, atau aplikasi tanpa internet | Lihat `/ds-app-proxy.log` di dalam rootfs. Aplikasi yang sudah terpasang sebelum UID digeser tetap memakai UID lama; pasang rootfs baru dari awal. |
+| Tidak ada suara sama sekali | Periksa volume media ponsel dari luar Anland. Di dalam Anland tombol volume mengatur volume Waydroid. |
+| KernelSU menulis "Unsupported" atau aplikasi kehilangan root setelah Waydroid menyala | Rootfs lama tanpa pengaman root. Reboot ponsel sebelum mengubah apa pun di manajer root, lalu pakai build yang lebih baru. |
 | `gpu: there is no /dev/kgsl-3d0` | Android menggambar dengan CPU. Di ponsel Snapdragon, nyalakan **Hardware Access** di pengaturan container. |
 | `gpu: no dma-buf heap ... can be opened` | Kernel tidak punya `/dev/dma_heap/system` maupun `/dev/ion`, atau Hardware Access tidak meneruskannya. Android menggambar dengan CPU. |
 | `Waited one second for android.hardware.media.omx@1.0::IOmxStore/default` terus berulang | Manifest vendor mengiklankan layanan codec OMX yang tidak disertakan. Builder membuang entri yang tidak punya layanan pada image Waydroid Mainline yang menyertakan software Codec2. |
@@ -156,10 +165,24 @@ Saat melaporkan masalah, cara termudah adalah **Generate a bug report** di aplik
 
 ## Cara kerjanya
 
-Waydroid biasanya butuh alat Python-nya dan LXC di host Linux. Di sini dua program statis kecil menggantikannya:
+Waydroid biasanya butuh alat Python-nya dan LXC di host Linux. Di sini program statis kecil menggantikannya:
 
 - **`ds-waydroid-init`** (`/sbin/init`) membuat `/dev` yang bersih dengan instance binder privat, menyembunyikan command line kernel ponsel dari Android tamu, memilih antara penggambaran GPU dan CPU, menulis `/vendor/waydroid.prop` dari berkas pengaturan, lalu menjalankan `/init` milik Android yang tetap menjadi PID 1.
-- **`anland-waydroid-bridge`** adalah compositor Wayland minimal. Hardware composer Waydroid adalah klien Wayland; jembatan ini menerima frame-nya (shared memory dari jalur CPU, linux-dmabuf dari jalur GPU), menyalinnya ke buffer yang dipilih aplikasi Anland, dan mengubah input Anland menjadi input Wayland. Ia juga berperan sebagai server PulseAudio yang disambungi HAL audio Waydroid (`/run/xdg/pulse/native`), mencampur suara yang diputar Android, lalu mengirimnya lewat kanal audio Anland ke speaker aplikasi. Program ini memakai `libdisplay_producer` milik Anland, jadi binernya berlisensi GPL-3.0.
+- **`anland-waydroid-bridge`** adalah compositor Wayland minimal. Hardware composer Waydroid adalah klien Wayland; jembatan ini menerima frame-nya (shared memory dari jalur CPU, linux-dmabuf dari jalur GPU), menyalinnya ke buffer yang dipilih aplikasi Anland, dan mengubah input Anland menjadi input Wayland. Ia juga berperan sebagai server PulseAudio yang disambungi HAL audio Waydroid (`/run/xdg/pulse/native`), mencampur suara yang diputar Android, lalu mengirimnya lewat kanal audio Anland ke speaker aplikasi. Aliran rekaman mendapat suara mikrofon dari Anland. Program ini memakai `libdisplay_producer` milik Anland, jadi binernya berlisensi GPL-3.0.
+- **`ds-app-proxy`** memberi aplikasi internet saat firewall ponsel memblokirnya; lihat di bawah.
+
+### Internet untuk aplikasi
+
+ID pengguna tidak dipisahkan antara container dan ponsel, jadi kernel menilai aplikasi Waydroid dengan aturan milik Android ponsel. Ada dua cara aplikasi bisa kehilangan internet:
+
+- **UID yang sama dengan aplikasi ponsel tanpa izin INTERNET.** Kernel menolak soketnya (`Operation not permitted`). Builder karena itu menggeser awal UID aplikasi dari 10000 ke 12000 (`shift-app-uids.py`) dan mengompilasi ulang system server supaya Android tidak melambat.
+- **Ponsel yang hanya mengizinkan UID yang dikenalnya.** Paket aplikasi dibuang tanpa jawaban, sedangkan root dan layanan sistem lolos. `ds-app-proxy` mendeteksi ini, mengalihkan TCP dan UDP aplikasi lewat loopback dengan TPROXY, lalu mengirimnya lagi sebagai root. Hasil deteksi diingat untuk start berikutnya.
+
+Proxy melewati pembatasan internet latar belakang milik ponsel untuk aplikasi di Waydroid. Semua aturannya hanya ada di namespace jaringan container.
+
+### Getar
+
+Layanan getar Waydroid diarahkan ke `/dev/ds-vibrator`. Di belakangnya `/sbin/init` memasang motor LED-class ponsel bila ada (Poco X5), atau dua FIFO yang dibaca bridge untuk menggerakkan perangkat force-feedback (Poco F5).
 
 ### Jalur GPU
 
@@ -188,6 +211,7 @@ Karena itu `/sbin/init` membangun ulang perlindungan LXC sebelum menjalankan And
 
 - `/proc/sys`, `/proc/sysrq-trigger`, dan `/sys` hanya-baca bagi Android. Pengecualiannya `/proc/sys/net`, sama seperti LXC: isinya hanya pengaturan jaringan milik container sendiri, dan Android harus menulisnya untuk menyalakan jaringan (build sebelum perbaikan ini tidak punya internet di aplikasi);
 - Android mendapat subtree cgroup sendiri, sehingga tidak bisa melihat atau menulis ulang grup `top-app`, `background`, dan lainnya milik ponsel;
+- daftar aplikasi Android disimpan di `/data/ds-system` lalu di-mount ke `/data/system`. Tanpa ini sebagian versi KernelSU mengiranya milik ponsel, lalu menghapus manajer dan izin root sampai ponsel di-reboot;
 - kapabilitas dikurangi menjadi kumpulan yang dipertahankan konfigurasi LXC Waydroid (tanpa modul kernel, tanpa akses hardware mentah).
 
 Arsip rootfs yang dibangun sebelum ini ditambahkan tidak punya perlindungan tersebut. Jangan dipakai.
@@ -196,8 +220,8 @@ Arsip rootfs yang dibangun sebelum ini ditambahkan tidak punya perlindungan ters
 
 Di mesin Linux x86-64, dengan skrip di `waydroid/tests/`:
 
-- `run-bridge-test.sh`: daemon Anland asli, tiruan aplikasi Anland, dan tiruan composer Waydroid. Memeriksa warna, penskalaan, input, pergantian ukuran saat Anland tersambung belakangan, kelancaran koneksi sebelum frame pertama dan saat layar Android diam, frame dma-buf ala GPU dengan baris berpadding, helper penyalin GPU (helper asli di renderer software Mesa, dan tiruan untuk fence dan kegagalan), serta pengaturan `auto` untuk kedua mode penggambaran. Tes ini juga memutar nada lewat `aplay -D pulse` (plugin ALSA yang dipakai HAL audio Waydroid) dan memeriksa nada itu sampai ke aplikasi utuh, tepat waktu, dengan nada dan volume yang benar.
+- `run-bridge-test.sh`: daemon Anland asli, tiruan aplikasi Anland, dan tiruan composer Waydroid. Memeriksa warna, penskalaan, input, pergantian ukuran saat Anland tersambung belakangan, kelancaran koneksi sebelum frame pertama dan saat layar Android diam, frame dma-buf ala GPU dengan baris berpadding, helper penyalin GPU (helper asli di renderer software Mesa, dan tiruan untuk fence dan kegagalan), serta pengaturan `auto` untuk kedua mode penggambaran. Tes ini juga memutar nada lewat `aplay -D pulse` (plugin ALSA yang dipakai HAL audio Waydroid) dan memeriksa nada itu sampai ke aplikasi utuh, tepat waktu, dengan nada dan volume yang benar. Perekaman diuji dengan `arecord`: nada utuh, suara pelan dinaikkan, dan hening tanpa Anland.
 - `run-init-test.sh`: `ds-waydroid-init` di dalam container Droidspaces sungguhan pada mode biasa, akses hardware, dan privileged, dengan tiruan yang melakukan pemanggilan yang sama seperti init tahap pertama Waydroid.
 - Rootfs ARM64 asli mencapai home screen di Droidspaces lewat emulasi CPU. Gallery, Files, clipboard teks dua arah, dan halaman HTTPS uji melalui NAT terlihat berfungsi di Anland.
 
-Lihat [catatan progres](../../waydroid/PROGRESS.md) untuk pengujian Adreno 725 dan kendala Jelly di ponsel.
+Lihat [catatan progres](../../waydroid/PROGRESS.md) untuk hasil pengujian di ponsel dan pekerjaan yang tersisa.

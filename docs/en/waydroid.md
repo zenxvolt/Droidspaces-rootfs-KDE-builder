@@ -14,7 +14,7 @@ Droidspaces container
 ```
 
 > [!WARNING]
-> **Status: experimental.** Android has booted and appeared in Anland on the test phone with software rendering and with its Adreno 725 GPU. Use `gpu.mode=off` to select software rendering in [Settings](#3-settings).
+> **Status: experimental.** In use on a Poco F5 (Adreno 725, kernel 5.10) and a Poco X5 (Adreno 619, kernel 5.4) with GPU drawing, internet, sound, microphone and vibration. Use `gpu.mode=off` in [Settings](#3-settings) to choose software rendering.
 
 ## What works and what does not
 
@@ -24,11 +24,14 @@ Droidspaces container
 | Touch | Multi-touch. |
 | Keyboard | Hardware keys are forwarded. Use Android's own on-screen keyboard for typing. |
 | Mouse | A left click or drag is delivered as a finger tap or swipe. No pointer, no wheel. |
-| GPU acceleration | Snapdragon (Adreno) only, OpenGL ES through Mesa freedreno on KGSL. Optional Vulkan (Mesa turnip). OpenGL ES was verified on Adreno 725. Vulkan still needs testing on a phone. |
+| GPU acceleration | Snapdragon (Adreno) only, OpenGL ES through Mesa freedreno on KGSL. Optional Vulkan (Mesa turnip). OpenGL ES was verified on Adreno 725 and 619. Vulkan still needs testing on a phone. |
 | Clipboard | Plain text can be copied and pasted between Anland and Android in Waydroid. |
-| Sound | Plays from the Anland app, through Anland's own audio channel like a Linux desktop on Anland. No Termux or PulseAudio setup is needed. |
-| Camera, sensors, microphone | Not available. |
-| Network | Droidspaces' NAT network; Android gets its address by DHCP like on a Waydroid host. Jelly loaded an HTTPS test page through Droidspaces NAT in a Linux VM. |
+| Sound | Plays from the Anland app, through Anland's own audio channel. No Termux or PulseAudio setup is needed. Waydroid's volume and the phone's media volume are separate: turn up both. |
+| Microphone | Through Anland. Turn on **Forward microphone to desktop** in Anland's settings, allow Anland the microphone in Android, then reopen Anland. While that switch is on Anland keeps listening, also when nothing records. |
+| Vibration | The phone's motor, with Hardware Access. Verified on a Poco F5 and a Poco X5. |
+| Camera, torch, sensors | Not available. |
+| Google Play | In `GAPPS` builds. Play Store opens up to the sign-in page; signing in is not tested. Waydroid does not pass Play Integrity, so some banking apps refuse to run. |
+| Network | Droidspaces' NAT network; Android gets its address by DHCP. Apps reach the internet on a Poco F5 and a Poco X5, whose firewalls block in different ways ([explanation](#internet-for-apps)). |
 
 ## Requirements
 
@@ -66,7 +69,7 @@ sudo ./waydroid/build-waydroid-rootfs.sh -G gpu-aarch64
 2. In the container settings:
    - turn **Anland Display** on;
    - turn **privileged mode** on with `nocaps` and `noseccomp`;
-   - turn **SELinux permissive** on;
+   - **SELinux permissive** was not needed on a Poco X5. Turn it on only if `/ds-waydroid-boot.log` shows refused mounts;
    - on a Snapdragon phone, turn **Hardware Access** on so Android can use the GPU;
    - keep the network on **NAT** (in host mode Android would rewrite the phone's routing, so it gets no network there);
    - keep **Configure PulseAudio** off, as Anland recommends: sound goes through the Anland app;
@@ -87,6 +90,9 @@ One file inside the rootfs holds all settings: `/system/etc/droidspaces-waydroid
 | `bridge.ui_width_dp` | Sets density before SurfaceFlinger starts, using the short side of `bridge.default_width` / `bridge.default_height` after applying `render_scale`. `400` suits a phone. Lower values make the UI larger. An explicit `ro.sf.lcd_density` takes precedence. |
 | `bridge.max_fps` | Refresh cap advertised to Android. With `auto`, GPU mode follows Anland and CPU mode caps refresh at 30 Hz. A number sets an explicit cap. |
 | `bridge.gpu_copy` | Who copies Android's frames into the Anland buffer. `auto` (default) lets the GPU do it when Android draws with the GPU. `0` always uses the CPU. |
+| `bridge.mic_gain` | Loudness of the microphone. `auto` (default) raises quiet sound to the level of normal speech; a number is a fixed factor, such as `6`. |
+| `bridge.vibration_strength` | Strength of vibration in percent (default `100`, `0` turns it off). Only for phones with a force-feedback motor, such as the Poco F5. |
+| `net.app_proxy` | `auto` (default) uses the proxy only when the phone's firewall blocks apps. `on` always, `off` never. |
 | `bridge.wait_for_display` | Seconds Android's display start waits for the Anland app before using the default size. |
 | other `key=value` lines | Android system properties. |
 
@@ -139,6 +145,9 @@ For network or sound problems, run `ds-waydroid-diag` in a shell inside the cont
 | `Android was started 5 times within three minutes` | Android keeps rebooting. The cause is in `dmesg`. Starting was paused to save the battery; start the container again to retry. |
 | `cannot reach the Anland daemon at /run/display.sock` | **Anland Display** is off for this container. |
 | `cannot map Anland buffer` | This phone's screen buffers cannot be written by the CPU, which this bridge needs. |
+| Web pages load forever, or apps have no internet | See `/ds-app-proxy.log` in the rootfs. Apps installed before the UIDs were shifted keep their old UIDs; install the new rootfs from scratch. |
+| No sound at all | Check the phone's media volume from outside Anland. Inside Anland the volume keys change Waydroid's volume. |
+| KernelSU says "Unsupported", or apps lose root, after Waydroid started | An older rootfs without the root protection. Restart the phone before changing anything in the root manager, then use a newer build. |
 | `gpu: there is no /dev/kgsl-3d0` | Android draws with the CPU. On a Snapdragon phone, turn on **Hardware Access** in the container settings. |
 | `gpu: no dma-buf heap ... can be opened` | The kernel has neither `/dev/dma_heap/system` nor `/dev/ion`, or Hardware Access does not pass them in. Android draws with the CPU. |
 | Repeated `Waited one second for android.hardware.media.omx@1.0::IOmxStore/default` | The vendor manifest advertises an OMX service that the image does not ship. The builder removes the stale entry on Waydroid Mainline images that include software Codec2. |
@@ -156,10 +165,24 @@ When reporting a problem, the easiest way is the Droidspaces app's **Generate a 
 
 ## How it works
 
-Waydroid normally needs its Python tools and LXC on a Linux host. Here two small static programs take their place:
+Waydroid normally needs its Python tools and LXC on a Linux host. Here small static programs take their place:
 
 - **`ds-waydroid-init`** (`/sbin/init`) builds a clean `/dev` with a private binder instance, hides the phone's kernel command line from the guest, chooses between GPU and CPU drawing, writes `/vendor/waydroid.prop` from the settings file and then executes Android's `/init`, which stays PID 1.
-- **`anland-waydroid-bridge`** is a minimal Wayland compositor. Waydroid's hardware composer is a Wayland client; the bridge accepts its frames (shared memory from the CPU path, linux-dmabuf from the GPU path), copies them into the buffer the Anland app selected and turns Anland input into Wayland input. It also answers as the PulseAudio server that Waydroid's audio HAL connects to (`/run/xdg/pulse/native`), mixes what Android plays and sends it over Anland's audio channel to the app's speaker. It links Anland's `libdisplay_producer`, so the binary is GPL-3.0.
+- **`anland-waydroid-bridge`** is a minimal Wayland compositor. Waydroid's hardware composer is a Wayland client; the bridge accepts its frames (shared memory from the CPU path, linux-dmabuf from the GPU path), copies them into the buffer the Anland app selected and turns Anland input into Wayland input. It also answers as the PulseAudio server that Waydroid's audio HAL connects to (`/run/xdg/pulse/native`), mixes what Android plays and sends it over Anland's audio channel to the app's speaker. Recording streams get Anland's microphone. It links Anland's `libdisplay_producer`, so the binary is GPL-3.0.
+- **`ds-app-proxy`** gives apps a network when the phone's firewall blocks them; see below.
+
+### Internet for apps
+
+User IDs are not separate between the container and the phone, so the kernel judges Waydroid's apps by the rules of the phone's Android. Apps can lose the internet in two ways:
+
+- **The same UID as an app of the phone without the INTERNET permission.** The kernel refuses the socket (`Operation not permitted`). The builder therefore moves the first app UID from 10000 to 12000 (`shift-app-uids.py`) and recompiles the system server, so that Android does not become slow.
+- **A phone that only lets UIDs through that it knows.** Packets of apps are dropped without an answer, while root and system services work. `ds-app-proxy` notices this, routes the apps' TCP and UDP over loopback with TPROXY and sends it again as root. It remembers the result for the next start.
+
+The proxy bypasses the phone's background data restrictions for apps in Waydroid. All of its rules live in the container's own network namespace.
+
+### Vibration
+
+Waydroid's vibrator service is redirected to `/dev/ds-vibrator`. Behind it `/sbin/init` mounts the phone's LED-class motor where there is one (Poco X5), or two FIFOs that the bridge reads to drive a force-feedback device (Poco F5).
 
 ### The GPU path
 
@@ -188,6 +211,7 @@ Android's boot scripts assume they own the machine. They tune the scheduler and 
 
 - `/proc/sys`, `/proc/sysrq-trigger` and `/sys` are read-only for Android. The exception is `/proc/sys/net`, as with LXC: it holds only the settings of the container's own network, and Android needs to write them to bring its network up (builds before this was fixed had no network in apps);
 - Android gets a cgroup subtree of its own, so it cannot see or rewrite the phone's `top-app`, `background` and other groups;
+- Android's package list is stored in `/data/ds-system` and mounted at `/data/system`. Without this some versions of KernelSU take it for the phone's own, and drop the root manager and all root grants until the phone restarts;
 - the capabilities are reduced to the set Waydroid's LXC configuration keeps (no kernel modules, no raw hardware access).
 
 Rootfs archives built before this was added do not have these protections. Do not use them.
@@ -196,8 +220,8 @@ Rootfs archives built before this was added do not have these protections. Do no
 
 On an x86-64 Linux machine, with the scripts in `waydroid/tests/`:
 
-- `run-bridge-test.sh`: the real Anland daemon, a stand-in for the Anland app and a stand-in for the Waydroid composer. Checks colours, scaling, input, late resolution changes, continuous presentation before the first Android frame and while Android holds a static frame, GPU-style dma-buf frames with padded rows, the GPU copy helper (the real one on Mesa's software renderer, and a stand-in for render fences and failures), and the `auto` settings for both drawing modes. It also plays a tone through `aplay -D pulse` (the ALSA plugin Waydroid's audio HAL uses) and checks that it reaches the app whole, in real time, in pitch and at its volume.
+- `run-bridge-test.sh`: the real Anland daemon, a stand-in for the Anland app and a stand-in for the Waydroid composer. Checks colours, scaling, input, late resolution changes, continuous presentation before the first Android frame and while Android holds a static frame, GPU-style dma-buf frames with padded rows, the GPU copy helper (the real one on Mesa's software renderer, and a stand-in for render fences and failures), and the `auto` settings for both drawing modes. It also plays a tone through `aplay -D pulse` (the ALSA plugin Waydroid's audio HAL uses) and checks that it reaches the app whole, in real time, in pitch and at its volume. Recording is tested with `arecord`: a tone without gaps, faint sound raised, and silence without Anland.
 - `run-init-test.sh`: `ds-waydroid-init` inside a real Droidspaces container in default, hardware-access and privileged mode, with a stand-in that makes the same calls as Waydroid's first-stage init.
 - The ARM64 rootfs reached the home screen in Droidspaces under CPU emulation. Gallery, Files, bidirectional text clipboard, and an HTTPS test page through NAT were verified in Anland.
 
-See the [progress notes](../../waydroid/PROGRESS.md) for Adreno 725 validation and the remaining Jelly issue on the phone.
+See the [progress notes](../../waydroid/PROGRESS.md) for the results on phones and the work that is left.
