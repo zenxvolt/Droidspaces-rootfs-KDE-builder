@@ -1,0 +1,4 @@
+service ds-camera-provider /vendor/bin/hw/ds-camera-provider
+    class hal
+    user system
+    group system camera

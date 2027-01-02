@@ -1092,6 +1092,48 @@ static void setup_vibrator(void)
     INFO("vibration: no motor found (Hardware Access turned on?)");
 }
 
+/* The phone's torch: LED-class files of Qualcomm's flash driver. torch_N holds
+ * the current of one light, switch_N turns on those that belong to it. The
+ * camera provider finds the ones the phone itself uses in /dev/ds-torch. */
+#define TORCH_DIR "/dev/ds-torch"
+
+static bool pass_on_light(const char *kind, int n, bool only_if_used)
+{
+    char led[PATH_MAX], path[PATH_MAX], real[PATH_MAX], trigger[4096], used[64];
+    snprintf(led, sizeof(led), "/sys/class/leds/led:%s_%d", kind, n);
+    snprintf(path, sizeof(path), "%s/trigger", led);
+    snprintf(used, sizeof(used), "[%s%d_trigger]", kind, n);
+    if (!realpath(led, real))
+        return false;
+    /* The phone's camera driver has tied its own trigger to the lights it uses. */
+    if (only_if_used && (!read_first_line(path, trigger, sizeof(trigger)) || !strstr(trigger, used)))
+        return false;
+    mkdir(TORCH_DIR, 0755);
+    snprintf(path, sizeof(path), TORCH_DIR "/%s_%d", kind, n);
+    mkdir(path, 0755);
+    if (mount(real, path, NULL, MS_BIND, NULL) < 0) {
+        WARN("torch: cannot pass on %s: %s", real, strerror(errno));
+        rmdir(path);
+        return false;
+    }
+    INFO("torch: Android uses %s", led);
+    return true;
+}
+
+static void setup_torch(void)
+{
+    static const char *const kinds[] = { "torch", "switch" };
+    for (int k = 0; k < 2; k++) {
+        int found = 0;
+        for (int n = 0; n < 8; n++)
+            found += pass_on_light(kinds[k], n, true);
+        if (!found && !pass_on_light(kinds[k], 0, false)) {
+            INFO("torch: this phone has no %s light that can be reached directly", kinds[k]);
+            return;
+        }
+    }
+}
+
 static void protect_host(void)
 {
     protect_proc_sys();
@@ -1369,6 +1411,7 @@ int main(int argc, char **argv)
     }
 
     setup_vibrator();
+    setup_torch();
     if (settings.unprotected) {
         WARN("init.unprotected=1: Android can change the phone's kernel settings");
     } else {
