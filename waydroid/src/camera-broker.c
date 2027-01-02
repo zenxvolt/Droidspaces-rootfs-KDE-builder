@@ -89,7 +89,7 @@ static int on_listen(int fd, uint32_t mask, void *data)
     struct ucred who;
     socklen_t len = sizeof(who);
     if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &who, &len) < 0 ||
-        (who.uid != 0 && who.uid != ANDROID_SYSTEM)) {
+        (who.uid != 0 && who.uid != ANDROID_SYSTEM && who.uid != geteuid())) {
         close(client);
         return 0;
     }

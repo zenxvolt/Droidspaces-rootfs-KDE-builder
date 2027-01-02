@@ -8,7 +8,11 @@
  * With AUDIO_OUT and SECONDS it also announces a 48 kHz stereo speaker on the
  * audio channel, like the app does, and saves the sound it receives there.
  *
- * Usage: fake-anland-app SOCKET WIDTH HEIGHT FRAMES OUTPUT_PREFIX [idle | AUDIO_OUT SECONDS]
+ * With "camera SECONDS" it shares two cameras, like the app does when its user
+ * allows it: sockets that here only answer each byte with their own number.
+ *
+ * Usage: fake-anland-app SOCKET WIDTH HEIGHT FRAMES OUTPUT_PREFIX
+ *        [idle | camera SECONDS | AUDIO_OUT SECONDS]
  */
 #define _GNU_SOURCE
 #include <stdbool.h>
@@ -25,6 +29,47 @@
 #include "display_consumer.h"
 
 #define NBUF 3
+#define CAMERA_FDS 3 /* control, two cameras */
+static int camera_ends[CAMERA_FDS], camera_fds[CAMERA_FDS];
+
+static struct resources camera_allocate(uint32_t *args, void *data)
+{
+    (void)args; (void)data;
+    printf("fake-app: cameras asked for\n");
+    return (struct resources){ .service_type = SERVICE_TYPE_CAMERA, .type = 0,
+                               .num = CAMERA_FDS, .fds = camera_fds };
+}
+
+static void camera_free(struct resources res, void *data) { (void)res; (void)data; }
+
+static int share_cameras(display_ctx *ctx, double seconds)
+{
+    for (int i = 0; i < CAMERA_FDS; i++) {
+        int sv[2];
+        if (socketpair(AF_UNIX, i ? SOCK_SEQPACKET : SOCK_STREAM, 0, sv) < 0)
+            return 1;
+        camera_ends[i] = sv[0];
+        camera_fds[i] = sv[1];
+    }
+    static struct service_info service = { .type = SERVICE_TYPE_CAMERA,
+        .allocate_resource = camera_allocate, .free_resource = camera_free };
+    allocate_services(ctx, &service, 1);
+    for (int n = 0; n < seconds * 50; n++) {
+        struct OutputEvent ev;
+        select_dmabuf(ctx, 0); /* keeps the session alive */
+        while (poll_output_event(ctx, &ev, 0) == 1)
+            if (ev.type == OUTPUT_TYPE_RESOURCES_REQUEST)
+                handle_resource_request(ctx, &ev);
+        for (int i = 0; i < CAMERA_FDS; i++) {
+            char c, answer = (char)('0' + i);
+            if (recv(camera_ends[i], &c, 1, MSG_DONTWAIT) == 1)
+                send(camera_ends[i], &answer, 1, MSG_NOSIGNAL);
+        }
+        usleep(20000);
+    }
+    disconnect(ctx);
+    return 0;
+}
 
 static void connected(void *data) { *(bool *)data = true; }
 static void fell_back(void *data) { *(bool *)data = true; }
@@ -108,7 +153,7 @@ static void save_ppm(const char *path, const uint8_t *px, uint32_t w, uint32_t h
 int main(int argc, char **argv)
 {
     if (argc < 6) {
-        fprintf(stderr, "usage: %s SOCKET WIDTH HEIGHT FRAMES OUTPUT_PREFIX [idle | AUDIO_OUT SECONDS]\n",
+        fprintf(stderr, "usage: %s SOCKET WIDTH HEIGHT FRAMES OUTPUT_PREFIX [idle | camera SECONDS | AUDIO_OUT SECONDS]\n",
                 argv[0]);
         return 2;
     }
@@ -154,6 +199,8 @@ int main(int argc, char **argv)
     printf("fake-app: connected, offering %d buffers of %ux%u\n", NBUF, w, h);
     fflush(stdout);
 
+    if (argc >= 8 && !strcmp(argv[6], "camera"))
+        return share_cameras(ctx, atof(argv[7]));
     if (argc >= 8) {
         /* Asking for a frame makes the app leave its fallback state; from then
          * on the audio channel exists. No frame is waited for: without a

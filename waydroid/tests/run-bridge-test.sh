@@ -351,6 +351,52 @@ else
   echo "  skip  aplay with the ALSA pulse plugin is not installed (alsa-utils, libasound2-plugins)"
 fi
 
+echo "== cameras"
+d="$T/camera"; mkdir -p "$d/xdg"
+"$T/display_daemon" "$d/display.sock" >"$d/daemon.log" 2>&1 & dpid=$!
+PIDS+=("$dpid")
+"$BRIDGE" --anland_socket "$d/display.sock" --runtime_dir "$d/xdg" --log "$d/bridge.log" \
+  >"$d/bridge.out" 2>&1 & bpid=$!
+PIDS+=("$bpid")
+camera_rc=0
+timeout 40 python3 - "$T/fake-app" "$d" >"$d/camera.log" 2>&1 <<'PY' || camera_rc=$?
+import os, socket, struct, subprocess, sys, time
+app, d = sys.argv[1:]
+def link():
+    for _ in range(50):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        try:
+            s.connect(d + "/xdg/ds-camera"); s.settimeout(10); return s
+        except OSError:
+            s.close(); time.sleep(0.1)
+    raise SystemExit("no camera socket")
+def state(s):
+    data, fds, _, _ = socket.recv_fds(s, 64, 16)
+    version, cameras = struct.unpack("II", data)
+    assert version == 1 and len(fds) == (cameras + 1 if cameras else 0), (data, fds)
+    return cameras, fds
+def works(fds):
+    for i, fd in enumerate(fds):
+        s = socket.socket(fileno=fd); s.settimeout(5); s.send(b"?")
+        assert s.recv(1) == b"%d" % i, "answer came from another socket"
+s = link()
+assert state(s) == (0, []), "cameras before the app is there"
+for round in range(2):
+    p = subprocess.Popen([app, d + "/display.sock", "320", "480", "0", d + "/f", "camera", "4"])
+    cameras, fds = state(s)
+    assert cameras == 2; works(fds); print("handed over", flush=True)
+    s.close(); s = link() # a restarted provider gets them again
+    cameras, fds = state(s)
+    assert cameras == 2; works(fds); print("handed over again", flush=True)
+    assert p.wait() == 0
+    assert state(s) == (0, []), "the app is gone"
+PY
+kill "$bpid" "$dpid" 2>/dev/null || true
+wait "$bpid" "$dpid" 2>/dev/null || true
+check "the app's cameras reach the provider, also after a restart of either" test "$camera_rc" -eq 0
+check "all hand-overs happened and the socket is cleaned up" test ! -e "$d/xdg/ds-camera" -a "$(grep -c 'handed over' "$d/camera.log")" -eq 4
+[[ "$camera_rc" -eq 0 ]] || { cat "$d/camera.log"; tail -n 20 "$d/bridge.log"; SCENARIO_DIR="$d"; }
+
 if [[ "$FAILED" -ne 0 ]]; then
   echo
   echo "Some checks failed. Logs of the last scenario:"

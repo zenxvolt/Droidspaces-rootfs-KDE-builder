@@ -2632,9 +2632,11 @@ int main(int argc, char **argv)
     }
 
     if (!c->no_camera) {
-        b->cameras = camera_broker_new(b->loop, CAMERA_LINK_PATH);
+        char path[PATH_MAX + 16];
+        snprintf(path, sizeof(path), "%s/ds-camera", c->runtime_dir); /* CAMERA_LINK_PATH */
+        b->cameras = camera_broker_new(b->loop, path);
         if (!b->cameras)
-            WARN("camera: cannot create %s: %s", CAMERA_LINK_PATH, strerror(errno));
+            WARN("camera: cannot create %s: %s", path, strerror(errno));
     }
     vibrator_start(b->loop, "/dev/ds-vibrator", "/dev/ds-haptics",
                    c->vibration_strength);
