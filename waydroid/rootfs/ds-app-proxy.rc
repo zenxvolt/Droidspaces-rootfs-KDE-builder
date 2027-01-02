@@ -1,0 +1,6 @@
+# Network for apps when the phone's firewall blocks them. Installed by the
+# Droidspaces Waydroid rootfs builder. Log: /ds-app-proxy.log
+service ds-app-proxy /system/bin/ds-app-proxy
+    class main
+    user root
+    group root inet net_admin net_raw
