@@ -2,3 +2,10 @@ service ds-camera-provider /vendor/bin/hw/ds-camera-provider
     class hal
     user system
     group system camera
+
+# This Android looks for the recording profiles in /product, /odm and a few more,
+# but not in /vendor, where its own file is.
+on early-init
+    setprop media.settings.xml /vendor/etc/media_profiles_V1_0.xml
+    # There is no OMX service; video encoders get their pictures without it.
+    setprop debug.stagefright.c2inputsurface -1

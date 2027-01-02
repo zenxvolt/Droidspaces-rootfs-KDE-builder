@@ -64,8 +64,9 @@ find gen/src -name '*.cpp' -print0 |
   -o obj/libcamera_metadata.so "$SCRIPT_DIR/camera/platform-stubs.c"
 "${cxx[@]}" -Wall -Werror -static-libstdc++ -Wl,--gc-sections -s \
   -o "$OUT_DIR/vendor/bin/hw/ds-camera-provider" \
-  "$SCRIPT_DIR/camera/ds-camera-provider.cpp" "$SCRIPT_DIR/camera/platform.cpp" \
+  "$SCRIPT_DIR"/camera/*.cpp \
   obj/libgen.a obj/libcamera_metadata.so -lbinder_ndk -llog -ldl
 install -D -m 0644 "$SCRIPT_DIR/camera/ds-camera.xml" "$OUT_DIR/vendor/etc/vintf/manifest/ds-camera.xml"
 install -D -m 0644 "$SCRIPT_DIR/camera/ds-camera.rc" "$OUT_DIR/vendor/etc/init/ds-camera.rc"
+install -D -m 0644 "$SCRIPT_DIR/camera/media_profiles_V1_0.xml" "$OUT_DIR/vendor/etc/media_profiles_V1_0.xml"
 ls -l "$OUT_DIR/vendor/bin/hw/ds-camera-provider"

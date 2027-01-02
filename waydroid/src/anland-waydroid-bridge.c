@@ -64,6 +64,8 @@
 #include "gpu-copy-protocol.h"
 #include "pulse-server.h"
 #include "vibrator.h"
+#include "camera-broker.h"
+#include "camera-link.h"
 
 /* ------------------------------------------------------------------------- */
 /* Small helpers                                                             */
@@ -164,6 +166,7 @@ struct config {
     int ui_width_dp;         /* pick the Android density so the short side is this many dp */
     float mic_gain;              /* factor, 0 = automatic */
     int vibration_strength;      /* percent */
+    bool no_camera;
     char pulse_socket[PATH_MAX]; /* where Android's audio looks for PulseAudio; "off" = none */
 };
 
@@ -251,6 +254,7 @@ struct bridge {
 
     /* Sound */
     struct pulse_server *pulse;
+    struct camera_broker *cameras;
     uint32_t mic_channels;   /* of the Anland app's microphone, 0 = none */
     struct wl_event_source *audio_source;
     int audio_fd;                  /* Anland audio channel, -1 without a session */
@@ -1105,6 +1109,7 @@ static void session_teardown(struct bridge *b)
     b->audio_fd = -1;
     b->mic_channels = 0;
     pulse_server_set_input_format(b->pulse, 0);
+    camera_broker_set(b->cameras, NULL, 0);
     if (b->ready_source) { wl_event_source_remove(b->ready_source); b->ready_source = NULL; }
     if (b->data_source) { wl_event_source_remove(b->data_source); b->data_source = NULL; }
     for (int i = 0; i < b->target_count; i++) {
@@ -1221,11 +1226,22 @@ static void handle_input_event(struct bridge *b, const struct InputEvent *ev)
         break;
     case INPUT_TYPE_RESOURCE: {
         int fds[64], count = 0;
-        if (poll_input_event_extend_fds(b->ctx, fds, 64, &count, 500) == 1)
-            for (int i = 0; i < count; i++)
-                close(fds[i]);
+        if (poll_input_event_extend_fds(b->ctx, fds, 64, &count, 500) != 1)
+            break;
+        if (b->cameras && ev->resource.type == SERVICE_TYPE_CAMERA && count > 1 &&
+            count <= 1 + CAMERA_LINK_MAX) {
+            INFO("camera: the Anland app offers %d camera(s)", count - 1);
+            camera_broker_set(b->cameras, fds, count);
+            break;
+        }
+        for (int i = 0; i < count; i++)
+            close(fds[i]);
         break;
     }
+    case INPUT_TYPE_RESOURCE_INVALID:
+        if (b->cameras)
+            INFO("camera: switched off in the Anland app's settings");
+        break;
     default:
         break; /* fixed-size events we do not use (tablet, actions, ...) */
     }
@@ -1440,6 +1456,9 @@ static bool session_start(struct bridge *b)
     set_client_display(b, scaled_dim(b->screen_w, b->cfg.render_scale),
                        scaled_dim(b->screen_h, b->cfg.render_scale), refresh);
     b->session_serial++;
+    /* Only asks for the connection; no camera is switched on by this. */
+    if (b->cameras)
+        push_resources_request(b->ctx, SERVICE_TYPE_CAMERA, NULL);
     return true;
 }
 
@@ -2395,6 +2414,8 @@ static void config_set(struct config *c, const char *key, const char *value)
         c->wait_for_display_ms = atoi(value) * 1000;
     else if (!strcmp(key, "ui_width_dp"))
         c->ui_width_dp = atoi(value);
+    else if (!strcmp(key, "camera"))
+        c->no_camera = !strcmp(value, "off") || !strcmp(value, "0");
     else if (!strcmp(key, "vibration_strength"))
         c->vibration_strength = atoi(value);
     else if (!strcmp(key, "mic_gain"))
@@ -2487,6 +2508,7 @@ static void usage(const char *argv0)
         "  --gpu_copy_helper PATH the helper that does it (default " DEFAULT_GPU_COPY_HELPER ")\n"
         "  --wait_for_display S   seconds to wait for the Anland app before using the default size\n"
         "  --ui_width_dp N        choose Android's density so the short screen side is N dp (0 = off)\n"
+        "  --camera auto|off      pass on the Anland app's cameras (default auto)\n"
         "  --vibration_strength N strength of vibration in percent (default 100)\n"
         "  --mic_gain N|auto      loudness of the microphone (default auto)\n"
         "  --pulse_socket PATH    PulseAudio socket for Android's sound (default\n"
@@ -2609,6 +2631,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    if (!c->no_camera) {
+        b->cameras = camera_broker_new(b->loop, CAMERA_LINK_PATH);
+        if (!b->cameras)
+            WARN("camera: cannot create %s: %s", CAMERA_LINK_PATH, strerror(errno));
+    }
     vibrator_start(b->loop, "/dev/ds-vibrator", "/dev/ds-haptics",
                    c->vibration_strength);
     if (c->pulse_socket[0] && strcmp(c->pulse_socket, "off") != 0) {
@@ -2643,6 +2670,7 @@ int main(int argc, char **argv)
         disconnect(b->ctx);
     }
     pulse_server_destroy(b->pulse);
+    camera_broker_destroy(b->cameras);
     wl_display_destroy_clients(b->display);
     anland_clipboard_destroy(b->clipboard);
     wl_display_destroy(b->display);
